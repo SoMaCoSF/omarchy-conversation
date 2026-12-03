@@ -518,7 +518,7 @@ class TestManifestDoors(unittest.TestCase):
     def test_version_kinds_and_entry_points(self):
         m = self.manifest()
         self.assertEqual(m["id"], "somacomarchy.conversation")
-        self.assertEqual(m["version"], "0.4.7")
+        self.assertEqual(m["version"], "0.4.8")
         self.assertEqual(m["kinds"], ["service", "bar-widget", "panel"])
         self.assertEqual(m["entryPoints"]["barWidget"], "BarWidget.qml")
         self.assertEqual(m["entryPoints"]["panel"], "Panel.qml")

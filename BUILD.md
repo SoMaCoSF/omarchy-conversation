@@ -1299,3 +1299,146 @@ stated skips (the mem-integration tests — no imbuuid-mem
 sibling in the clone parent; they run in the super-tree).
 The fleet index row (somacomarchy-plugins) moves to
 0.4.7 in the same act — WITNESS's act, not this build's.
+
+## QML load gate — v0.4.8 (2026-12-03)
+
+- **The gate (fleet law).** Founder order, 2026-12-03
+  ~04:28 PT: every panel ships with a load gate, after
+  somacomarchy.forma's panel failed to launch on the
+  founder's box for a type-mismatched QML initializer no
+  structural test could see (forma 0.4.3 proved the
+  pattern). `tests/qml_load_gate.py` loads Panel.qml, Service.qml and Content.qml
+  under a real Qt6 runtime — the fleet qml-rig's venv,
+  stubs and registered types, the surfaces' own processes
+  running against a fixture HOME — captures every Qt
+  warning, and fails on any invalid-assignment warning
+  or any surface that errors or fails to create.
+  `tests/test_conversation_qml_gate.py` drives it from the suite (stated
+  skip when no rig is reachable, the fleet discipline).
+- **Result.** First run on the v0.4.7 bytes convicted
+  Service.qml — `IpcHandler is not a type`, the service
+  failed to create. Root cause was the RIG, not the
+  panel: the real shell exports IpcHandler from the
+  Quickshell module (the service imports Quickshell
+  only), and the rig registered no IpcHandler at all.
+  Fixed at the root in the rig: `rig_types.py` now
+  registers an IpcHandler type (load surface: the type
+  exists, `target` assigns; IPC dispatch is not
+  modelled and stays the box's grade) under both
+  Quickshell.Io and Quickshell. After the rig fix: PASS
+  — all three surfaces created, zero errors, zero
+  invalid assignments. One recorded warning, a rig
+  artifact: Panel.qml reads the host-injected facade's
+  `surface` while the facade is null in the rig.
+  No plugin QML changed.
+- **Suite note.** Two browser-lane end-to-end tests fail
+  on this VM in setUp with `cargo not found on PATH`
+  (the browser-host crate needs the Rust toolchain this
+  VM does not carry) — pre-existing, environmental, and
+  untouched by this build; every other test passes,
+  the gate included.
+- **Grades, honestly.** Suite tally in the ship record.
+  The gate proves the surfaces INSTANTIATE under a real
+  Qt runtime; layout, look and feel on the device remain
+  the founder's box grade, as every wave before.
+
+## v0.4.8 — the lane talk verdict + the channel crank in the panel (2026-12-03)
+
+Founder order, 2026-12-03 ~04:28 PT: "focus tessera panel
+for ryd, forma, all of it is not built properly yet" + "the
+communication with tessera is supposed to be active so we
+can loop to instruct it how to work on the box". The
+conversation panel is the surface the operator sits in; the
+lane it consumes and the loop it hosts both had to be LIVE
+on its face.
+
+### The lane talk verdict (bin/conversation-lane)
+
+Forma 0.4.4's connection contract, carried in the same
+words: health (GET /health, success = 200) gates
+everything; the model is read (GET /v1/models) only after
+health answers; then the TALK check — ONE bounded minimal
+exchange through the lane's own chat path (POST
+/v1/chat/completions, "Reply with one word: ready" at 32
+tokens under a 10s timeout, forma's constants) — plus the
+LOG check (serve.log's bounded tail: error lines counted,
+the latest quoted). The lane grades `serving` ONLY when
+the exchange returns an answer; `unreachable-model` when
+health answers but the model cannot be talked to (no model
+named, timeout, refusal, HTTP error, empty answer — each
+reason in forma's template); `down` with the closed reason
+set. Log errors ride beside a serving verdict; they never
+override one.
+
+The verdict is CACHED (lane-state.json in this panel's
+state dir, with checkedAt + age): the probe polls every
+15s for thread freshness, and a talk exchange is a real
+model generation — it runs on the operator's acts (panel
+open, Refresh, the Talk check press), never on the poll
+timer. bin/conversation-probe embeds the cached block;
+"unchecked" is a stated block, never a fabricated verdict.
+The remedy field is this surface's own route (start it
+from the Tessera panel — this panel starts nothing); the
+state and reason words are forma's, verbatim.
+
+On the face: the header line carries the talk word beside
+the model and port; a "Model not answering" card names the
+middle state with its reason, the log's latest error, and
+the remedy; the State tab's Server seat carries the full
+verdict (state, the exchange's evidence line, the serve-log
+count + latest line, the checked stamp) and the Talk check
+press; the contained seat (Content.qml) carries the talk
+word on its serving line.
+
+### The channel crank in the panel
+
+The Witness update loop (SOM-DOC-11064) was crankable
+only from Preflight's Update section. The Chat tab now
+holds the crank: a Channel card showing the loop's
+standing from bin/conversation-channel status (carried by
+the probe) — the pending WITNESS instruction ids named
+before injection, the state word (awaiting-agent /
+awaiting-witness / absent with its reason) — and the Sync
+channel press, which runs bin/conversation-channel sync:
+the same verb, the same channel.md, the same
+channel-state.json the preflight hand-off drives. One
+loop, two handles, never a fork of the state. The outcome
+line glosses the sync's typed report (answered W-id /
+injected-but-unanswered with its reason / nothing to do).
+Once injected, the instruction renders in the thread as
+the gold channel record it already was; the reply path is
+the sync's own write-back to channel.md as the TESSERA
+turn.
+
+### The premise on the face
+
+The panel header now opens with its premise, gloss first:
+"This panel is how instructions reach the agent on this
+box: ask here, and Witness instructions arrive through
+the channel in the Chat tab — the loop that teaches the
+box agent its work."
+
+### The QML load gate
+
+The fleet gate (tests/qml_load_gate.py +
+tests/test_conversation_qml_gate.py) reached this tree
+from the fleet-gate crew ahead of this build and is
+consumed as-is: Panel.qml, Service.qml and Content.qml
+load under the qml-rig's Qt6 runtime and the suite fails
+on any invalid-assignment warning or uncreated surface.
+It ran in this build's suite against the edited surfaces
+and passed. Probe.qml is covered transitively — the panel
+instantiates it.
+
+### Honest remainders
+
+- All QML rendering remains UNVERIFIED until the founder's
+  box pass; the gate proves instantiation, not look or feel.
+- The talk verdict's freshness is act-driven by design: a
+  lane that dies between checks still shows its last
+  verdict, with its checked stamp beside it — the age is
+  stated, never hidden.
+- The channel round trip on the box (a real W-002 cranked
+  from this panel) is unproven until the founder presses
+  it; the suite proves the round against fixtures and the
+  scripted run of v0.4.7.

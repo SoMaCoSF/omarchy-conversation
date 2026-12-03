@@ -23,6 +23,15 @@
 #     sibling plugin dir's, invalid files skipped; and the
 #     selector's standing pick (activeSurface, present in the
 #     state file only when the operator set it).
+#   - lane: the Tessera lane's TALK verdict (forma 0.4.4's
+#     contract) as cached by bin/conversation-lane — the
+#     server block above grades health only; the lane block
+#     grades whether the model can actually be talked to,
+#     with the check's age stated. The probe reads the cache;
+#     it never runs the exchange on its poll timer.
+#   - channel: the Witness update loop's standing from
+#     bin/conversation-channel status (SOM-DOC-11064) — the
+#     pending instruction ids the panel's Sync press acts on.
 # The QML never invents state: a field this script could not read
 # stays null/empty and the panel says so.
 #
@@ -158,6 +167,45 @@ if [[ -x $here/conversation-browser ]]; then
   fi
 fi
 
+# The lane's TALK verdict (forma 0.4.4's contract, carried by
+# bin/conversation-lane): the cached block from the last talk
+# check this panel ran, with its age. The probe never runs
+# the talk exchange itself — a poll timer must not generate
+# on the model — it reads the cache the operator's acts
+# (panel open, Refresh, Talk check) refresh. No cache is a
+# stated "unchecked" block, never a fabricated verdict.
+lane='{"state":"unchecked","port":8080,"model":null,"reason":"the lane verb did not answer","remedy":null,"log":null,"checkedAt":null,"ageSec":null}'
+if [[ -x $here/conversation-lane ]]; then
+  lane_out="$("$here/conversation-lane" status 2>/dev/null || echo '')"
+  if [[ -n $lane_out ]]; then
+    lane="$(printf '%s' "$lane_out" | jq -c '.' 2>/dev/null \
+      || echo "$lane")"
+  fi
+fi
+
+# The Witness channel standing (SOM-DOC-11064): the channel
+# verb's own status — the file found, the unanswered
+# instruction ids, what this side has injected and answered.
+# The panel's crank (the Sync press) and this block read the
+# same verb, so the standing the operator sees is the
+# standing the sync acts on. A verb that does not answer is
+# a stated unknown, never a silent empty.
+channel='{"present":false,"state":"unknown","pending":[],"reason":"channel verb did not answer"}'
+if [[ -x $here/conversation-channel ]]; then
+  channel_out="$("$here/conversation-channel" status 2>/dev/null || echo '')"
+  if [[ -n $channel_out ]]; then
+    channel="$(printf '%s' "$channel_out" \
+      | jq -c '{file: (.file // null),
+                present: (.present // false),
+                state: (.state // "unknown"),
+                pending: (.pending // []),
+                injected: (.injected // []),
+                answered: (.answered // []),
+                reason: (.reason // null)}' 2>/dev/null \
+      || echo "$channel")"
+  fi
+fi
+
 jq -n \
   --argjson port "${port:-8080}" \
   --argjson up "$up" \
@@ -168,10 +216,14 @@ jq -n \
   --argjson surfaces "$surfaces" \
   --argjson surfaceState "$surface_state" \
   --argjson browser "$browser" \
+  --argjson lane "$lane" \
+  --argjson channel "$channel" \
   '{server: {up: $up, port: $port, models: $models},
     settings: $settings,
     thread: $thread,
     memCount: $memCount,
     surfaces: $surfaces,
     surface: $surfaceState,
-    browser: $browser}'
+    browser: $browser,
+    lane: $lane,
+    channel: $channel}'

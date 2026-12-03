@@ -539,6 +539,12 @@ Item {
     onStatusChanged: root.applySettings()
   }
 
+  // Opening the panel runs one talk check, so the lane
+  // verdict the header carries is fresh from the operator's
+  // own act (the check is a real model generation; it never
+  // rides the probe's poll timer).
+  Component.onCompleted: probe.runLaneCheck()
+
   Process {
     id: askProcess
     running: false
@@ -742,6 +748,12 @@ Item {
               Layout.fillWidth: true
               text: probe.state === "serving"
                 ? (probe.modelLabel || "model") + "  ·  :" + probe.port
+                  + "  ·  talk " + (probe.laneState === "serving"
+                      ? "serving"
+                      : probe.laneState === "unreachable-model"
+                        ? "unreachable — the model does not answer"
+                        : probe.laneState === "down" ? "down"
+                        : "unchecked")
                 : probe.state === "down" ? "server down" : "checking…"
               color: Qt.darker(Color.foreground, 1.5)
               font.pixelSize: Style.font.caption
@@ -757,8 +769,22 @@ Item {
 
             Button {
               text: "Refresh"
-              onClicked: probe.refresh()
+              onClicked: {
+                probe.runLaneCheck()
+                probe.refresh()
+              }
             }
+          }
+
+          // The premise, gloss first: what this panel IS for.
+          Text {
+            Layout.fillWidth: true
+            text: "This panel is how instructions reach the agent on this box: "
+              + "ask here, and Witness instructions arrive through the channel "
+              + "in the Chat tab — the loop that teaches the box agent its work."
+            color: Color.foreground
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
           }
 
           Text {
@@ -823,12 +849,123 @@ Item {
             }
           }
 
+          // Health answers but the model cannot be talked
+          // to: the talk check's middle state, named with its
+          // reason and the serve log's latest error when the
+          // log carries one. Never dressed as serving.
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Model not answering"
+            visible: probe.laneState === "unreachable-model"
+
+            Text {
+              anchors.fill: parent
+              text: probe.laneReason
+                + (probe.laneLogLatest
+                    ? " Latest serve log error: " + probe.laneLogLatest
+                    : "")
+                + (probe.laneRemedy ? " Remedy: " + probe.laneRemedy + "." : "")
+              color: Color.foreground
+              font.pixelSize: Style.font.body
+              wrapMode: Text.Wrap
+            }
+          }
+
           // ---- Chat tab: the original panel, unchanged,
           // plus the surface selector above it. ----
           ColumnLayout {
             Layout.fillWidth: true
             visible: root.activeTab === "chat"
             spacing: Style.space(10)
+
+          // The Witness channel crank (SOM-DOC-11064): the
+          // update loop's standing from this panel, and the
+          // Sync press that runs one round from here — the
+          // same verb, the same channel.md, the same state
+          // the preflight Update press drives. One loop, two
+          // handles, never a fork. A pending WITNESS turn is
+          // named here before it is injected; once injected
+          // it renders in the thread below as a gold channel
+          // record, and the agent's reply is written back to
+          // channel.md as the TESSERA turn.
+          GroupBox {
+            id: channelBox
+            Layout.fillWidth: true
+            title: "Channel — the Witness update loop"
+
+            function syncGloss() {
+              var r = probe.channelSyncResult
+              if (!r) return ""
+              if (r.error) return String(r.error)
+              var p = r.processed
+              if (p && p.answered)
+                return "answered " + String(p.id)
+                  + " — the reply is written back to channel.md "
+                  + "as the TESSERA turn"
+              if (p && p.injected)
+                return "injected " + String(p.id)
+                  + ", unanswered — " + String(p.reason || "no reply")
+              if (p && p.reason)
+                return String(p.id) + " not answered — "
+                  + String(p.reason)
+              return "nothing to do — no unanswered instruction"
+            }
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(6)
+
+              Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                text: !probe.channelPresent
+                  ? (probe.channelReason
+                      || "no channel.md found — the preflight plugin's tree carries it")
+                  : probe.channelPending.length > 0
+                    ? "awaiting the agent — "
+                      + probe.channelPending.length
+                      + " unanswered instruction(s): "
+                      + probe.channelPending.join(", ")
+                      + ". The oldest is the live one."
+                    : "awaiting Witness — no unanswered instruction. "
+                      + "The next turn lands with a preflight Update press."
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                Button {
+                  text: probe.channelSyncRunning
+                    ? "Syncing…" : "Sync channel"
+                  enabled: probe.channelPresent
+                    && !probe.channelSyncRunning
+                  onClicked: probe.runChannelSync()
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  wrapMode: Text.Wrap
+                  color: Qt.darker(Color.foreground, 1.4)
+                  font.pixelSize: Style.font.caption
+                  text: channelBox.syncGloss()
+                }
+              }
+
+              Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Qt.darker(Color.foreground, 1.6)
+                font.pixelSize: Style.font.caption
+                text: "The preflight Update press carries channel.md between the repos; "
+                  + "this press runs the same round from here. Instructions the loop "
+                  + "widens no gate for: a box-changing instruction meets the same "
+                  + "buttons and taps as any ask in this room."
+              }
+            }
+          }
 
           // The surface selector (§6a of the chat contract,
           // SOM-DOC-11042): the registered surfaces the probe
@@ -1600,6 +1737,61 @@ Item {
                   color: Qt.darker(Color.foreground, 1.5)
                   font.pixelSize: Style.font.caption
                   wrapMode: Text.Wrap
+                }
+
+                // The talk verdict (forma 0.4.4's contract,
+                // bin/conversation-lane): health answering is
+                // not the model answering — this row is the
+                // exchange's own evidence, with its age.
+                Text {
+                  Layout.fillWidth: true
+                  text: "talk check: " + probe.laneState
+                    + (probe.laneState === "serving"
+                        ? " — a minimal exchange with "
+                          + (probe.laneModel || "the model") + " answered"
+                        : probe.laneReason
+                          ? " — " + probe.laneReason : "")
+                    + (probe.laneCheckedAt
+                        ? "  ·  checked " + probe.laneCheckedAt : "")
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: !!probe.laneLog
+                  text: probe.laneLog
+                    ? "serve log: " + probe.laneLogErrors
+                      + " error line(s) in the last 200"
+                      + (probe.laneLogLatest
+                          ? " — latest: " + probe.laneLogLatest : "")
+                    : ""
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Button {
+                    text: probe.laneCheckRunning
+                      ? "Checking…" : "Talk check"
+                    enabled: !probe.laneCheckRunning
+                    onClicked: probe.runLaneCheck()
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: Qt.darker(Color.foreground, 1.6)
+                    font.pixelSize: Style.font.caption
+                    text: "One bounded exchange through the lane's own chat path. "
+                      + "It runs on this press, on panel open, and on Refresh — "
+                      + "never on the probe's timer."
+                  }
                 }
               }
             }

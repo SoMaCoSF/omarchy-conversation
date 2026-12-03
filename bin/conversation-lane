@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+# somacomarchy.conversation lane: the Tessera serving lane's
+# CONNECTION verdict for this panel — the same contract
+# somacomarchy.forma 0.4.4 enforces (bin/forma-chat's
+# tessera_lane, bin/forma-probe's bash twin), in the same
+# words, so every surface that consumes the lane grades it
+# identically:
+#
+#   conversation-lane check    run the check ONCE (health,
+#                              model, then the TALK check —
+#                              one bounded minimal exchange
+#                              through the lane's own chat
+#                              path), cache the verdict in
+#                              this panel's state dir
+#                              (lane-state.json), print the
+#                              lane block.
+#   conversation-lane status   print the cached verdict with
+#                              its checkedAt stamp and age;
+#                              never checked is a stated
+#                              "unchecked" block, never a
+#                              fabricated verdict.
+#
+# The block (one JSON object):
+#
+#   {"state": "serving", "port": N, "model": <id>,
+#    "reason": None, "remedy": None,
+#    "log": {"errors": K, "latest": <line or None>} | None}
+#   {"state": "unreachable-model", "port": N,
+#    "model": <id or None>, "reason": "model unreachable: ...",
+#    "remedy": REMEDY, "log": ...}
+#   {"state": "down", "port": N, "model": None,
+#    "reason": "lane not standing: ..." |
+#              "no serve process: ..." |
+#              "health not answering: ...",
+#    "remedy": REMEDY, "log": ...}
+#
+# "serving" is claimed ONLY when the talk exchange returns
+# an answer. "log" is the serve log's evidence (serve.log in
+# the tessera state dir, bounded tail): an object when the
+# lane has written a log, else None — no log is no evidence,
+# never a verdict. Log errors ride beside a serving verdict;
+# they never override one.
+#
+# Why a cache: the panel's probe polls on a 15s interval for
+# thread freshness, and a talk exchange is a real model
+# generation — it runs on the operator's acts (panel open,
+# Refresh, the Talk check press), never on the poll timer.
+# The status block carries its age in the open.
+#
+# The remedy is this surface's own route (the fleet's blocks
+# share state + reason words; each surface names its own
+# remedy): this panel starts nothing — the server lifecycle
+# belongs to the Tessera panel.
+
+import http.client
+import json
+import os
+import socket
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime
+
+HTTP_TIMEOUT = 5
+HEALTH_TIMEOUT = 2
+# The talk check: ONE bounded minimal exchange through the
+# lane's own chat path, once per check, never retried —
+# forma 0.4.4's constants, the same values in the same words.
+TALK_TIMEOUT = 10
+TALK_MAX_TOKENS = 32
+TALK_PROMPT = "Reply with one word: ready"
+# The log check: the serve log's bounded tail — error lines
+# counted over the last LOG_TAIL_LINES lines, the latest
+# quoted at LOG_LINE_CAP chars.
+LOG_TAIL_LINES = 200
+LOG_LINE_CAP = 200
+
+REMEDY = ("start the Tessera server from the Tessera panel "
+          "(somacomarchy.tessera — Start server), then "
+          "Refresh here — this panel starts nothing")
+
+
+# ---------------------------------------------------------------- paths
+
+def state_home():
+    return os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state")
+
+
+def tessera_state_dir():
+    return os.environ.get("TESSERA_STATE_DIR") or os.path.join(
+        state_home(), "omarchy", "tessera")
+
+
+def conversation_state_dir():
+    return os.environ.get("CONVERSATION_STATE_DIR") or os.path.join(
+        state_home(), "omarchy", "conversation")
+
+
+def cache_path():
+    return os.path.join(conversation_state_dir(), "lane-state.json")
+
+
+def now_iso():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def read_port(arg_port):
+    if arg_port:
+        return arg_port
+    try:
+        with open(os.path.join(tessera_state_dir(), "port"),
+                  "r", encoding="utf-8") as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return 8080
+
+
+# ---------------------------------------------------------------- the check
+
+def _health_failure(port):
+    """One GET /health on the serve port — the fleet's probe
+    contract, success = HTTP 200. Returns None when the lane
+    answers, else a short failure kind: "refused", "timeout",
+    or ("http", status) / ("error", detail)."""
+    try:
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/health" % port,
+                timeout=HEALTH_TIMEOUT) as resp:
+            resp.read()
+            if resp.status == 200:
+                return None
+            return ("http", resp.status)
+    except urllib.error.HTTPError as exc:
+        return ("http", exc.code)
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, ConnectionRefusedError):
+            return "refused"
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return "timeout"
+        return ("error", str(reason))
+    except (TimeoutError, socket.timeout):
+        return "timeout"
+    except ConnectionRefusedError:
+        return "refused"
+    except (OSError, http.client.HTTPException) as exc:
+        return ("error", str(exc))
+
+
+def fetch_model(port):
+    try:
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/v1/models" % port,
+                timeout=HTTP_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        cards = data.get("data") or []
+        if cards and isinstance(cards[0], dict) and cards[0].get("id"):
+            return str(cards[0]["id"])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def serve_log_block():
+    """The LOG CHECK: the lane's own serve log — the file
+    tessera-serve writes the server's stdout/stderr to, at
+    serve.log in the tessera state dir — read as a bounded
+    tail (the last LOG_TAIL_LINES lines). Error lines (a
+    line carrying "error", any case) are counted; the latest
+    is quoted, trailing whitespace stripped, capped at
+    LOG_LINE_CAP chars. Returns None when the lane has
+    written no log: no log is no evidence, never a verdict."""
+    path = os.path.join(tessera_state_dir(), "serve.log")
+    try:
+        with open(path, "r", encoding="utf-8",
+                  errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    errors = [line.rstrip() for line in lines[-LOG_TAIL_LINES:]
+              if "error" in line.lower()]
+    return {"errors": len(errors),
+            "latest": errors[-1][:LOG_LINE_CAP] if errors
+            else None}
+
+
+def talk_failure(port, model):
+    """The TALK CHECK: ONE bounded minimal exchange through
+    the lane's own chat path — the same POST
+    /v1/chat/completions a real turn takes, shrunk to
+    TALK_PROMPT at TALK_MAX_TOKENS under TALK_TIMEOUT.
+    Returns None when the exchange returns an answer
+    (content, or the reasoning channel a reasoning model
+    answers on — the ask path's own fallback), else a
+    failure kind in _health_failure's shape: "timeout",
+    "refused", "empty", or ("http", status) /
+    ("error", detail)."""
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": TALK_PROMPT}],
+        "max_tokens": TALK_MAX_TOKENS,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "http://127.0.0.1:%d/v1/chat/completions" % port,
+        data=body, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req,
+                                    timeout=TALK_TIMEOUT) as resp:
+            payload = json.loads(
+                resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        return ("http", exc.code)
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, ConnectionRefusedError):
+            return "refused"
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return "timeout"
+        return ("error", str(reason))
+    except (TimeoutError, socket.timeout):
+        return "timeout"
+    except ConnectionRefusedError:
+        return "refused"
+    except (OSError, http.client.HTTPException,
+            ValueError) as exc:
+        return ("error", str(exc))
+    choices = payload.get("choices") or []
+    choice = choices[0] if choices and isinstance(
+        choices[0], dict) else {}
+    message = choice.get("message") or {}
+    answer = (message.get("content")
+              or message.get("reasoning_content")
+              or choice.get("text") or "")
+    if isinstance(answer, str) and answer.strip():
+        return None
+    return "empty"
+
+
+def _talk_reason(port, failure):
+    """The middle state's reason, one template (forma-probe
+    and forma-chat carry the same words): what was tried,
+    what happened."""
+    head = ("model unreachable: POST /v1/chat/completions "
+            "on port %d " % port)
+    if failure == "timeout":
+        return head + ("timed out after %ds" % TALK_TIMEOUT)
+    if failure == "refused":
+        return head + "was refused"
+    if failure == "empty":
+        return head + "returned an empty answer"
+    if isinstance(failure, tuple) and failure[0] == "http":
+        return head + ("answered HTTP %d" % failure[1])
+    return head + ("failed (%s)" % failure[1])
+
+
+def tessera_lane(port):
+    """The connection check: can this panel actually talk to
+    the lane's model? Health (GET /health) gates everything
+    — a down lane is never asked anything. The model is
+    read (GET /v1/models) only after health answers; the
+    talk check runs only once a model is named. The lane
+    grades "serving" only when the exchange returns an
+    answer."""
+    log = serve_log_block()
+    failure = _health_failure(port)
+    if failure is not None:
+        port_recorded = os.path.isfile(
+            os.path.join(tessera_state_dir(), "port"))
+        if failure == "refused" and not port_recorded:
+            reason = ("lane not standing: no serve port is "
+                      "recorded in the Tessera state dir, and "
+                      "no serve process answers on port %d"
+                      % port)
+        elif failure == "refused":
+            reason = ("no serve process: GET /health on "
+                      "port %d was refused — the Tessera "
+                      "server is not running" % port)
+        elif failure == "timeout":
+            reason = ("health not answering: GET /health on "
+                      "port %d timed out" % port)
+        elif isinstance(failure, tuple) and failure[0] == "http":
+            reason = ("health not answering: GET /health on "
+                      "port %d answered HTTP %d"
+                      % (port, failure[1]))
+        else:
+            reason = ("health not answering: GET /health on "
+                      "port %d failed (%s)" % (port, failure[1]))
+        return {"state": "down", "port": port, "model": None,
+                "reason": reason, "remedy": REMEDY,
+                "log": log}
+    model = fetch_model(port)
+    if not model:
+        return {"state": "unreachable-model", "port": port,
+                "model": None,
+                "reason": ("model unreachable: GET /v1/models "
+                           "on port %d reported no model — "
+                           "nothing to talk to" % port),
+                "remedy": REMEDY, "log": log}
+    failure = talk_failure(port, model)
+    if failure is None:
+        return {"state": "serving", "port": port,
+                "model": model, "reason": None,
+                "remedy": None, "log": log}
+    return {"state": "unreachable-model", "port": port,
+            "model": model,
+            "reason": _talk_reason(port, failure),
+            "remedy": REMEDY, "log": log}
+
+
+# ---------------------------------------------------------------- the cache
+
+def save_cache(block):
+    record = {"checkedAt": now_iso(), "lane": block}
+    try:
+        os.makedirs(conversation_state_dir(), exist_ok=True)
+        tmp = cache_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(record, fh, indent=1)
+            fh.write("\n")
+        os.replace(tmp, cache_path())
+    except OSError:
+        pass  # the printed block is the act's receipt either way
+    return record
+
+
+def load_cache():
+    try:
+        with open(cache_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(
+            data.get("lane"), dict):
+        return None
+    return data
+
+
+def unchecked_block(port):
+    return {"state": "unchecked", "port": port, "model": None,
+            "reason": ("the talk check has not run yet — it "
+                       "runs when the panel opens, on Refresh, "
+                       "and on the Talk check press"),
+            "remedy": None, "log": None}
+
+
+# ---------------------------------------------------------------- main
+
+def main(argv):
+    args = [a for a in argv[1:] if not a.startswith("--port")]
+    port = None
+    for a in argv[1:]:
+        if a.startswith("--port="):
+            try:
+                port = int(a.split("=", 1)[1])
+            except ValueError:
+                port = None
+    if len(args) != 1 or args[0] not in ("check", "status"):
+        print(json.dumps({"error": "usage: conversation-lane "
+                                   "check | status [--port=N]"}))
+        return 2
+    port = read_port(port)
+    if args[0] == "check":
+        block = tessera_lane(port)
+        record = save_cache(block)
+        out = dict(block)
+        out["checkedAt"] = record["checkedAt"]
+        out["ageSec"] = 0
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+    cached = load_cache()
+    if cached is None:
+        out = unchecked_block(port)
+        out["checkedAt"] = None
+        out["ageSec"] = None
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+    out = dict(cached["lane"])
+    out["checkedAt"] = cached.get("checkedAt")
+    age = None
+    try:
+        then = datetime.fromisoformat(str(cached.get("checkedAt")))
+        age = max(0, int((datetime.now().astimezone()
+                          - then).total_seconds()))
+    except (TypeError, ValueError):
+        age = None
+    out["ageSec"] = age
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

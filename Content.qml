@@ -162,6 +162,11 @@ Item {
         text: probe.state === "serving"
           ? "Serving — " + probe.modelLabel + " on port "
             + probe.port
+            + " · talk " + (probe.laneState === "serving"
+                ? "serving"
+                : probe.laneState === "unreachable-model"
+                  ? "unreachable — the model does not answer"
+                  : probe.laneState)
           : probe.state === "down"
             ? "The Tessera server is not answering — start it "
               + "from the Tessera panel; this surface starts "

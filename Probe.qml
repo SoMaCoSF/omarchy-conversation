@@ -122,4 +122,123 @@ Item {
     : "conversation"
   readonly property bool surfacePinned: !!(status && status.surface
     && status.surface.pinned)
+
+  // The Tessera lane's TALK verdict (forma 0.4.4's contract,
+  // cached by bin/conversation-lane): "serving" only when a
+  // real minimal exchange with the model returned an answer;
+  // "unreachable-model" when health answers but the model
+  // cannot be talked to; "down" with the reason; "unchecked"
+  // until the first check runs. The probe's `state` above is
+  // health-grade (the 15s poll); the lane verdict refreshes
+  // on the operator's acts — panel open, Refresh, the Talk
+  // check press — never on the poll timer, because the check
+  // is a real model generation. Its age rides along.
+  readonly property var lane: status && status.lane ? status.lane : null
+  readonly property string laneState: lane && lane.state
+    ? String(lane.state) : "unchecked"
+  readonly property string laneModel: lane && lane.model
+    ? String(lane.model) : ""
+  readonly property string laneReason: lane && lane.reason
+    ? String(lane.reason) : ""
+  readonly property string laneRemedy: lane && lane.remedy
+    ? String(lane.remedy) : ""
+  readonly property var laneLog: lane && lane.log ? lane.log : null
+  readonly property string laneLogLatest: laneLog && laneLog.latest
+    ? String(laneLog.latest) : ""
+  readonly property int laneLogErrors: laneLog
+    ? Number(laneLog.errors || 0) : 0
+  readonly property string laneCheckedAt: lane && lane.checkedAt
+    ? String(lane.checkedAt) : ""
+  readonly property var laneAgeSec: lane && lane.ageSec !== undefined
+    ? lane.ageSec : null
+
+  // The Witness channel standing (SOM-DOC-11064), from
+  // bin/conversation-channel status via the probe: the file's
+  // presence, the loop's state word, and the unanswered
+  // WITNESS instruction ids the Sync press acts on.
+  readonly property var channel: status && status.channel
+    ? status.channel : null
+  readonly property bool channelPresent: !!(channel && channel.present)
+  readonly property string channelState: channel && channel.state
+    ? String(channel.state) : "unknown"
+  readonly property var channelPending: channel
+    && Array.isArray(channel.pending) ? channel.pending : []
+  readonly property string channelReason: channel && channel.reason
+    ? String(channel.reason) : ""
+
+  // The crank's working state: the last sync's typed report
+  // (bin/conversation-channel sync prints one JSON object)
+  // and whether a sync or a lane check is in flight.
+  property var channelSyncResult: null
+  property bool channelSyncRunning: false
+  property bool laneCheckRunning: false
+
+  readonly property string lanePath: pluginDir + "bin/conversation-lane"
+  readonly property string channelPath: pluginDir
+    + "bin/conversation-channel"
+
+  Process {
+    id: laneProcess
+    running: false
+    command: [root.lanePath, "check"]
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.laneCheckRunning = false
+        root.refresh()
+      }
+    }
+    onRunningChanged: if (!running && root.laneCheckRunning) {
+      root.laneCheckRunning = false
+      root.refresh()
+    }
+  }
+
+  Process {
+    id: channelSyncProcess
+    running: false
+    command: [root.channelPath, "sync"]
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.channelSyncRunning = false
+        var parsed = null
+        try {
+          parsed = JSON.parse(String(text || ""))
+        } catch (e) {
+          parsed = null
+        }
+        root.channelSyncResult = parsed
+          || { "error": "the channel sync returned no readable report" }
+        root.refresh()
+      }
+    }
+    onRunningChanged: if (!running && root.channelSyncRunning) {
+      root.channelSyncRunning = false
+      root.refresh()
+    }
+  }
+
+  // One talk check, on the operator's act. The verdict lands
+  // in the lane cache; the refresh that follows shows it.
+  function runLaneCheck() {
+    if (!laneProcess.running) {
+      laneCheckRunning = true
+      laneProcess.running = true
+    }
+  }
+
+  // One channel round, on the operator's press: inject the
+  // oldest unanswered WITNESS turn, issue it to the host
+  // agent, write the reply back as the TESSERA turn. The
+  // same verb the preflight hand-off invokes — one loop,
+  // two handles, never a fork of the state.
+  function runChannelSync() {
+    if (!channelSyncProcess.running) {
+      channelSyncRunning = true
+      channelSyncProcess.running = true
+    }
+  }
 }

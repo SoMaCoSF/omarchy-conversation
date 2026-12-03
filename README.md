@@ -9,12 +9,13 @@ omarchy plugin add https://github.com/SoMaCoSF/omarchy-conversation --enable
 ```
 
 - **Plugin:** `somacomarchy.conversation`
-- **Version:** 0.3.0
+- **Version:** 0.4.0
 - **Status:** built
 
 QML rendering is unverified until a device install; the panel logic is covered by the test suite in `tests/`, run green from this repo. The Tessera panel (somacomarchy.tessera) installs and runs the model; this panel is where you talk to it.
 
 ---
+
 <!-- SOM-DOC-11005-v1.0.0 -->
 <!-- Ghost Catalog: SOM-DOC-11005 | Conversation panel somacomarchy.conversation | SoMaCoSF -->
 
@@ -104,7 +105,10 @@ carry capabilities, each declaring its own controls, its own
 imbuuid-mem records, and its slice of the panel state. Four
 tabs today:
 
-- **Chat** — the talk surface below.
+- **Chat** — the talk surface below. Its head carries the
+  **surface selector** (v0.4.0): the registered chat
+  surfaces, one button each; the pick is a panel control
+  like every other. See "Surfaces and decisions".
 - **Capture** — screen captures through the stack's own
   screenshot route (`omarchy capture screenshot`, Omasnap),
   saved to a captures folder in the pictures dir
@@ -135,6 +139,7 @@ The active tab persists; the panel reopens where it was left.
 | Expanded | header button | off | the window's big shape |
 | Capture kind | Capture tab buttons | fullscreen | smart, region, windows, fullscreen, scroll |
 | Captures folder | Capture tab field | Pictures/Captures | any folder; empty = the default |
+| Surface | Chat tab selector | unset (= conversation) | any registered surface; the key exists in the state file only once picked — its presence is the decision seam's human signal |
 
 Persisted at `~/.local/state/omarchy/conversation/ui-state.json`
 by `bin/conversation-state`; a state file that does not parse is
@@ -158,8 +163,56 @@ copy, re-enables the plugin, and prints exactly one
 `verdict:` line. A build ahead of the published one is a
 fact, never an offer — the panel never downgrades you.
 
+## Surfaces and decisions
+
+Chat-contract conformance (v0.4.0, SOM-DOC-11042; the
+contract is SOM-DOC-11018, the decision seam its §9,
+SOM-DOC-11029):
+
+- **Registration.** This tree ships `chat-surface.json` —
+  the fleet's first real registration file: the surface id,
+  display name, adapter verb, modes, thread key, proposal
+  kinds, and the `surface-route` decision class. The probe
+  discovers registrations (this tree's, then sibling plugin
+  dirs'); unregistered siblings are simply absent from the
+  selector.
+- **The adapter seam.** `bin/conversation-context` assembles
+  each turn's context as one composable block from a closed
+  emission list — routed adapter, memory context, history,
+  machine context — with precedence routed adapter >
+  mem-context > history, and history truncating first when
+  the budget binds. `bin/conversation-ask` calls the seam;
+  if the seam cannot run, the ask falls back to its
+  in-process assembly and the meta event says so.
+- **Decisions.** Every ask is routed by
+  `bin/conversation-decide`: the rule backend decides
+  explicit addresses (`forma: …` routes to forma's adapter,
+  and the prefix never reaches the model); the typed backend
+  is a named stub behind `bin/jevie-decide` and reports
+  unavailable, falling through; the human decider is the
+  selector's persisted pick; an exhausted chain lands on
+  the safe default, `conversation`. Every decision is
+  receipted into the thread as a note record and appears in
+  the State tab's verdicts. A repeated identical ask returns
+  the receipted decision (the §9 cache) and writes no second
+  receipt.
+- **Proposals.** A reply may carry typed proposals in the
+  contract's fenced form; validated ones (registered kind,
+  run verb confined to the surface's own tree, cap of four)
+  render as cards under the reply. A card's **Run** tap —
+  your act, never the model's — executes through
+  `bin/conversation-proposal` for this surface's own kinds
+  (today: `capture`); the result returns to the thread as a
+  note, and a proposal runs once. A routed surface's
+  proposals render as cards but run from that surface's own
+  panel (the fleet's run-by-record convention is the named
+  leftover); a destructive card is never tappable here.
+  Nothing is ever sent or published by a proposal.
+
 ## Pieces
 
+- `chat-surface.json` — this surface's registration (§1 of
+  the chat contract), decision class included.
 - `Panel.qml` — the surface: thread, composer, settings.
 - `BarWidget.qml` — the bar door: chat mark + server state
   from the probe, click summons the panel (v0.1.1).
@@ -171,6 +224,22 @@ fact, never an offer — the panel never downgrades you.
 - `bin/conversation-ask` — the thread-aware ask (Python, stdlib
   only). Emits JSON-lines events: `meta`, `delta`, `done`,
   `error` — every failure is an event with its real reason.
+  Routes each ask through the decide verb and assembles
+  context through the adapter seam (below).
+- `bin/conversation-context` — the adapter seam (Python,
+  stdlib only): one composed context block from the closed
+  emission list, for the ask verb and any other caller.
+- `bin/conversation-decide` — the decision seam's rule
+  backend (Python, stdlib only): the surface-route chain,
+  its receipts, its cache.
+- `bin/conversation-proposal` — the proposal tap verb
+  (Python, stdlib only): re-derives a card's proposal from
+  the thread record, runs it once through the host verb,
+  returns the result as a thread note.
+- `bin/surfacelib.py` — the shared conformance library:
+  registration parse/validation/discovery, the adapter
+  runner, proposal extraction/validation, the §9 cache-key
+  derivation, the thread record helpers.
 - `bin/conversation-state` — the panel's settings store.
 - `bin/conversation-mem` — shared-log reader (`tail`, `thread`,
   `path`), per-line tolerant.
@@ -194,7 +263,7 @@ fact, never an offer — the panel never downgrades you.
 ## Tests
 
 VM-side logic tests (fake tesserax server included):
-`python3 -m unittest discover -s tests -v` — 63 tests,
+`python3 -m unittest discover -s tests -v` — 84 tests,
 including the v0.1.1 door tests (manifest bar-widget entry,
 widget state mapping from probe fixtures, the IPC target's
 delegation), the v0.2.0 capture tests (fake capture tools
@@ -206,5 +275,11 @@ claim-vs-clone mismatch grading unknown, offline grading
 unknown — the apply path with stubbed host verbs: snapshot
 location asserted outside the plugins dir, the single
 verdict line, enable order; the State and Docs surfaces'
-data presence). QML device rendering is UNVERIFIED (no QML
+data presence), and the v0.4.0 conformance tests (the
+registration parsed against the contract's field list,
+discovery, the seam's closed list and truncation order, the
+decide matrix with the typed fallthrough and the receipt
+shape, proposal validation and the tap verb's run-once
+discipline, and an end-to-end routed ask against the fake
+serve). QML device rendering is UNVERIFIED (no QML
 runtime on the build VM); see BUILD.md.

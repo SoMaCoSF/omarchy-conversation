@@ -31,6 +31,26 @@
 # bin/conversation-state): maxTokens, historyDepth, machineContext.
 # No setting requires editing a file by hand.
 #
+# Contract conformance (SOM-DOC-11042): each ask is routed and
+# assembled through the contract's seams, as subprocesses with
+# the fleet's graceful-absence discipline (absence is stated in
+# the meta event, never silent, never fatal):
+#   - bin/conversation-decide runs the surface-route decision
+#     (§9): the choice of surface for this turn, receipted into
+#     the thread by the verb itself. The meta event carries the
+#     route (surface, decider, backend) as data.
+#   - bin/conversation-context is the context adapter (§2): one
+#     composed block from a closed emission list, precedence
+#     routed adapter > mem-context > history. When the seam
+#     cannot run, the ask falls back to the in-process assembly
+#     below (the pre-conformance path) and the meta event says
+#     so.
+# The reply is scanned for typed proposals (§3) against the
+# active surface's registered vocabulary; validated proposals
+# ride the done event and the ask record, and render as cards
+# in the panel. Nothing executes from a reply — a card's tap
+# runs bin/conversation-proposal, the person's act.
+#
 # Memory context (somacomarchy.imbuuid-mem, SOM-DOC-11009): when
 # the imbuuid-mem plugin is present, each ask first runs its
 # mem-context verb with the prompt and prepends the returned
@@ -47,9 +67,12 @@
 # script), then PATH.
 #
 # Output: one JSON object per line on stdout, flushed as it happens:
-#   {"event": "meta",  "model": "<id>", "context": {...}}
+#   {"event": "meta",  "model": "<id>", "context": {...},
+#    "route": {"surface", "decider", "backend", "cached"},
+#    "emissions": [...]}
 #   {"event": "delta", "text": "<reply text chunk>"}
-#   {"event": "done",  "reply": "...", "finish": "...", "usage": {...}|null}
+#   {"event": "done",  "reply": "...", "finish": "...",
+#    "usage": {...}|null, "surface": "<id>", "proposals": [...]}
 #   {"event": "error", "message": "<the real reason>"}
 # Every failure mode is an error event with its real reason — the
 # panel's thread area is the error surface, so nothing fails
@@ -66,6 +89,9 @@ import sys
 import urllib.request
 import urllib.error
 from datetime import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import surfacelib as lib  # noqa: E402
 
 DEFAULTS = {
     "maxTokens": 8192,
@@ -224,6 +250,8 @@ def read_exchanges(path):
         if isinstance(prompt, str) and isinstance(reply, str) and reply:
             exchanges.append({"prompt": prompt, "reply": reply,
                               "model": body.get("model"),
+                              "surface": body.get("surface")
+                              or "conversation",
                               "ts": record.get("ts")})
     return exchanges
 
@@ -319,18 +347,26 @@ def mint_id():
                                hexed[16:20], hexed[20:32])
 
 
-def append_record(model, prompt, reply):
+def append_record(model, prompt, reply, surface="conversation",
+                  proposals=None):
     """Append one ask record to the shared memory log, in the
-    harness's envelope. Best-effort: a failed append never fails
+    harness's envelope. The record's thread key is its surface
+    (§4): a routed turn's exchange belongs to the surface it
+    was routed to. Validated proposals ride the record (§3),
+    so the panel renders cards from the log, not from the
+    event stream. Best-effort: a failed append never fails
     the ask (the reply already reached the operator)."""
+    body = {"model": model, "prompt": prompt, "reply": reply,
+            "surface": surface}
+    if proposals:
+        body["proposals"] = proposals
     record = {
         "id": mint_id(),
         "idStatus": "PROVISIONAL",
         "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
         "kind": "ask",
         "summary": ("ask · %s — %s" % (model or "model", prompt[:120]))[:240],
-        "body": {"model": model, "prompt": prompt, "reply": reply,
-                 "surface": "conversation"},
+        "body": body,
     }
     try:
         os.makedirs(tessera_state_dir(), exist_ok=True)
@@ -338,6 +374,87 @@ def append_record(model, prompt, reply):
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
     except OSError:
         pass
+
+
+def _seam_verb(name, env_var):
+    """Locate one of this panel's own seam verbs: an explicit
+    env override wins outright (set-but-invalid means absent,
+    the fleet's discipline); else the verb beside this script."""
+    override = os.environ.get(env_var)
+    if override:
+        if os.path.isfile(override) and os.access(override, os.X_OK):
+            return override
+        return None
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidate = os.path.join(here, name)
+    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        return candidate
+    return None
+
+
+def run_decide(prompt):
+    """The surface-route decision for this turn
+    (bin/conversation-decide, §9). Returns the verb's JSON
+    object, or None when the verb is absent or answered
+    nothing usable — the ask then routes to the conversation
+    surface, the pre-contract behavior, and the meta event's
+    missing route is the statement."""
+    exe = _seam_verb("conversation-decide", "CONVERSATION_DECIDE")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, prompt], capture_output=True,
+                             text=True, timeout=15)
+        data = json.loads((out.stdout or "").strip().splitlines()[-1])
+    except (OSError, ValueError, IndexError,
+            subprocess.SubprocessError):
+        return None
+    if isinstance(data, dict) and data.get("choice"):
+        return data
+    return None
+
+
+def run_context(surface, prompt):
+    """The context adapter seam (bin/conversation-context,
+    §2). Returns its JSON object, or None when the seam
+    cannot run — the caller falls back to the in-process
+    assembly and states it."""
+    exe = _seam_verb("conversation-context", "CONVERSATION_CONTEXT")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "--surface", surface, "--", prompt],
+                             capture_output=True, text=True,
+                             timeout=CONTEXT_TIMEOUT + 20)
+        data = json.loads(out.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if isinstance(data, dict) and "emissions" in data:
+        return data
+    return None
+
+
+def legacy_context(prompt, surface, settings):
+    """The pre-conformance in-process assembly, kept as the
+    stated fallback when the seam cannot run. A routed turn
+    whose seam is down carries no surface context and no
+    history (the seam is where a surface's law is enforced);
+    a conversation turn assembles exactly as it did before
+    the seam existed."""
+    if surface != "conversation":
+        return {"block": None, "history": [], "machineLine": None,
+                "context": {"injected": False, "records": 0,
+                            "reason": "context seam unavailable — "
+                                      "the routed turn carries no "
+                                      "surface context"}}
+    fetched = fetch_context(prompt)
+    line = machine_line() if settings["machineContext"] else None
+    return {"block": fetched.get("block"),
+            "history": read_exchanges(mem_file()),
+            "machineLine": line,
+            "context": {k: v for k, v in fetched.items()
+                        if k != "block"},
+            "legacy": True}
 
 
 def emit(obj):
@@ -486,17 +603,51 @@ def main(argv):
                          "Tessera panel, then ask again." % port})
         return 0
 
-    context = fetch_context(prompt)
-    meta_context = {key: value for key, value in context.items()
-                    if key != "block"}
-    emit({"event": "meta", "model": model, "context": meta_context})
-    exchanges = read_exchanges(mem_file())
-    line = machine_line() if settings["machineContext"] else None
-    if settings["machineContext"] and not line:
-        line = None
-    messages = build_messages(exchanges, prompt,
-                              settings["historyDepth"], line,
-                              context_block=context.get("block"))
+    # The decision seam (§9): which surface is this turn
+    # about? The verb receipts its own decision into the
+    # thread; here the choice routes the turn and an explicit
+    # address prefix is stripped from the text the model sees
+    # (the record below keeps the operator's own words).
+    route = run_decide(prompt)
+    if route:
+        surface = route["choice"]
+        wire_prompt = (route.get("prompt") or prompt).strip() or prompt
+    else:
+        surface = "conversation"
+        wire_prompt = prompt
+
+    # The adapter seam (§2): one composed context assembly
+    # for the routed surface, or the stated in-process
+    # fallback when the seam cannot run.
+    ctx = run_context(surface, wire_prompt)
+    legacy = False
+    if ctx is None:
+        ctx = legacy_context(wire_prompt, surface, settings)
+        legacy = True
+    meta = {"event": "meta", "model": model,
+            "context": ctx.get("context") or {}}
+    if route:
+        meta["route"] = {"surface": surface,
+                         "decider": route.get("decider"),
+                         "backend": route.get("backend"),
+                         "cached": bool(route.get("cached"))}
+    if not legacy:
+        meta["emissions"] = ctx.get("emissions") or []
+    else:
+        meta["contextFallback"] = "in-process assembly — the " \
+            "context seam did not run"
+    emit(meta)
+    if legacy:
+        messages = build_messages(ctx["history"], wire_prompt,
+                                  settings["historyDepth"],
+                                  ctx["machineLine"],
+                                  context_block=ctx["block"])
+    else:
+        history = ctx.get("history") or []
+        messages = build_messages(history, wire_prompt,
+                                  len(history),
+                                  ctx.get("machineLine"),
+                                  context_block=ctx.get("block"))
 
     try:
         reply, finish, usage = ask_streaming(
@@ -510,12 +661,12 @@ def main(argv):
         except (OSError, ValueError) as exc:
             emit({"event": "error",
                   "message": "conversation-ask: ask failed — %s" % exc})
-            append_record(model, prompt, None)
+            append_record(model, prompt, None, surface=surface)
             return 0
     except (OSError, http.client.HTTPException) as exc:
         emit({"event": "error",
               "message": "conversation-ask: ask failed — %s" % exc})
-        append_record(model, prompt, None)
+        append_record(model, prompt, None, surface=surface)
         return 0
 
     if not reply:
@@ -525,12 +676,24 @@ def main(argv):
                          "the model's reasoning; raise Max tokens in this "
                          "panel's Settings or ask something narrower."
                          % (finish or "unknown")})
-        append_record(model, prompt, None)
+        append_record(model, prompt, None, surface=surface)
         return 0
 
-    append_record(model, prompt, reply)
+    # Proposals (§3): extracted from the reply against the
+    # active surface's registered vocabulary, validated to
+    # that surface's own bins. They ride the record and the
+    # done event; execution is the person's tap, elsewhere.
+    registrations = lib.discover_registrations()
+    reg = registrations.get(surface) or {}
+    proposals = lib.extract_proposals(
+        reply, reg.get("proposalKinds") or [],
+        reg.get("_root") or lib.plugin_dir())
+
+    append_record(model, prompt, reply, surface=surface,
+                  proposals=proposals)
     emit({"event": "done", "reply": reply, "finish": finish,
-          "usage": usage})
+          "usage": usage, "surface": surface,
+          "proposals": proposals})
     return 0
 
 

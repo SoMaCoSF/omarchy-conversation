@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11042 | somacomarchy.conversation | SoMaCoSF
+"""The conversation surface's context adapter, as a named seam
+(chat contract §2, SOM-DOC-11018; conformance SOM-DOC-11042).
+
+§2's interface, made a bin: given the turn's surface and
+prompt, emit ONE composed context assembly for turn assembly
+to place in the messages. Until this build the assembly lived
+unnamed inside bin/conversation-ask; the seam is what the
+decision seam routes INTO (§9: the adapter decides what the
+model may see, the decider decides which adapter).
+
+Emissions are a CLOSED LIST (surfacelib.EMISSIONS), stated
+here on the seam's face:
+
+  routed-adapter   the routed surface's own adapter block,
+                   from its registered adapter verb (§2: the
+                   adapter is the only component that decides
+                   what the model learns about that surface;
+                   its privacy law governs what crosses)
+  mem-context      the imbuuid-mem context block for the
+                   prompt (the fleet memory; the mem panel's
+                   settings own its budget)
+  history          this surface's prior exchanges from the
+                   shared thread, bounded by the History depth
+                   panel setting (threads are keyed by
+                   body.surface, §4)
+  machine-context  this box's readings, when the Machine
+                   context panel setting is on
+
+Composition follows context-compose (SOM-DOC-11030 class
+(d)): precedence routed adapter > mem-context > history,
+and when the assembly exceeds the context budget the
+HISTORY truncates first — exchanges drop oldest-first and
+the truncation is stated in the output; the blocks are never
+the truncation victim. The routed turn also carries the
+proposal-form instruction for the routed surface's
+registered kinds, appended to its adapter block (the forma
+precedent: the surface's chat teaches its own vocabulary).
+
+Output: one JSON object:
+  {surface, block, emissions, history, machineLine,
+   context, notes, truncated}
+`block` is the ONE system-message text (the blocks in
+precedence order), or null when no block crossed. `context`
+is the mem emission's standing in the shape the ask's meta
+event has always carried ({injected, records, reason?}).
+`notes` names why each non-emitted emission did not cross —
+absence is stated, never silent. Exit 0 on every handled
+path; 2 is usage error, including a --only request naming an
+emission outside the closed list (refused by name).
+
+Usage:
+  conversation-context [--surface ID] [--only a,b,c]
+                       [--budget-chars N] [--] <prompt...>
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import surfacelib as lib  # noqa: E402
+
+_loader = importlib.machinery.SourceFileLoader(
+    "conversation_ask",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                 "conversation-ask"))
+_spec = importlib.util.spec_from_loader("conversation_ask", _loader)
+ask = importlib.util.module_from_spec(_spec)
+_loader.exec_module(ask)
+
+DEFAULT_BUDGET_CHARS = 120000
+
+_PROPOSAL_TEACHING = (
+    "You may attach typed proposals to your reply as fenced "
+    "blocks, one JSON object per block, in exactly this form:\n"
+    "```chat-proposal\n"
+    "{\"kind\": \"<one of: %s>\", \"label\": \"<what this "
+    "does, in the surface's words>\", \"payload\": {}, "
+    "\"runVerb\": \"bin/<a bin of the %s plugin>\", \"risk\": "
+    "\"edit|act|destructive|design\"}\n```\n"
+    "Kinds are the %s surface's registered vocabulary. A "
+    "proposal is an offer: nothing executes from your reply; "
+    "the person's tap on the card is the act, run by the "
+    "host's own verb, and its result returns to the thread "
+    "as a system note. Nothing is ever sent or published.")
+
+
+def compose(surface, prompt, only=None, budget=DEFAULT_BUDGET_CHARS):
+    settings = ask.load_settings()
+    registrations = lib.discover_registrations()
+    reg = registrations.get(surface)
+    notes = {}
+    emissions = []
+    blocks = []
+
+    def wanted(name):
+        return only is None or name in only
+
+    # -- routed adapter (the routed surface's own law) --------
+    if surface != lib.SURFACE and wanted("routed-adapter"):
+        if reg is None:
+            notes["routed-adapter"] = (
+                "surface %r is not registered — no adapter ran"
+                % surface)
+        else:
+            got = lib.run_adapter(reg)
+            if got["block"]:
+                block = got["block"]
+                kinds = reg.get("proposalKinds") or []
+                if kinds:
+                    block += "\n\n" + _PROPOSAL_TEACHING % (
+                        ", ".join(kinds), surface, surface)
+                blocks.append(block)
+                emissions.append("routed-adapter")
+            else:
+                notes["routed-adapter"] = got["reason"]
+
+    # -- fleet memory ------------------------------------------
+    mem_meta = {"injected": False, "records": 0,
+                "reason": "not requested"}
+    if wanted("mem-context"):
+        fetched = ask.fetch_context(prompt)
+        mem_meta = {k: v for k, v in fetched.items() if k != "block"}
+        if fetched.get("block"):
+            blocks.append(fetched["block"])
+            emissions.append("mem-context")
+
+    # -- this surface's thread history --------------------------
+    history = []
+    if wanted("history"):
+        depth = settings["historyDepth"]
+        exchanges = ask.read_exchanges(lib.mem_file())
+        mine = [e for e in exchanges
+                if (e.get("surface") or lib.SURFACE) == surface]
+        history = mine[-depth:] if depth > 0 else []
+        if history:
+            emissions.append("history")
+        elif depth == 0:
+            notes["history"] = "history depth is 0"
+        else:
+            notes["history"] = "no prior exchanges on this surface"
+
+    # -- the operator's own machine readings --------------------
+    machine_line = None
+    if wanted("machine-context"):
+        if settings["machineContext"]:
+            machine_line = ask.machine_line() or None
+            if machine_line:
+                emissions.append("machine-context")
+            else:
+                notes["machine-context"] = "no readings available"
+        else:
+            notes["machine-context"] = "the panel setting is off"
+
+    block = "\n\n".join(blocks) if blocks else None
+
+    # -- truncation: history is the elastic block ---------------
+    truncated = None
+    total = len(block or "") + len(machine_line or "")
+    total += sum(len(e["prompt"]) + len(e["reply"]) for e in history)
+    dropped = 0
+    while history and total > budget:
+        total -= len(history[0]["prompt"]) + len(history[0]["reply"])
+        history.pop(0)
+        dropped += 1
+    if dropped:
+        truncated = {"historyDropped": dropped,
+                     "budgetChars": budget}
+        if not history and "history" in emissions:
+            emissions.remove("history")
+        notes["truncated"] = (
+            "%d oldest exchange(s) dropped over the %d-char "
+            "context budget — history truncates first; the "
+            "blocks were not touched" % (dropped, budget))
+
+    return {"surface": surface, "block": block,
+            "emissions": emissions, "history": history,
+            "machineLine": machine_line, "context": mem_meta,
+            "notes": notes, "truncated": truncated}
+
+
+def main(argv):
+    args = list(argv[1:])
+    surface = lib.SURFACE
+    only = None
+    budget = DEFAULT_BUDGET_CHARS
+    prompt_parts = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            prompt_parts.extend(args[i + 1:])
+            break
+        if arg == "--surface" and i + 1 < len(args):
+            surface = args[i + 1]
+            i += 2
+            continue
+        if arg == "--only" and i + 1 < len(args):
+            only = [name.strip() for name in args[i + 1].split(",")
+                    if name.strip()]
+            i += 2
+            continue
+        if arg == "--budget-chars" and i + 1 < len(args):
+            try:
+                budget = int(args[i + 1])
+            except ValueError:
+                print("conversation-context: --budget-chars "
+                      "needs an integer", file=sys.stderr)
+                return 2
+            i += 2
+            continue
+        prompt_parts.append(arg)
+        i += 1
+    if only is not None:
+        outside = [name for name in only if name not in lib.EMISSIONS]
+        if outside:
+            print(json.dumps({
+                "error": "emission(s) outside the closed list: "
+                         + ", ".join(outside),
+                "emissions": lib.EMISSIONS}))
+            return 2
+    prompt = " ".join(prompt_parts).strip()
+    print(json.dumps(compose(surface, prompt, only, budget),
+                     ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -54,6 +54,20 @@ import qs.Commons
 // one verdict line. The Docs tab reads the files this tree
 // ships (bin/conversation-docs) — plain text, honestly: the
 // source's own line breaks carry the structure.
+//
+// Surfaces and decisions (v0.4.0, SOM-DOC-11042): the Chat
+// tab carries the surface selector (§6a of the chat
+// contract): the registered surfaces discovered by the
+// probe, the pick persisted as a panel control. Each ask is
+// routed by bin/conversation-decide (the decision seam,
+// §9 — rule, then the typed stub, then the selector's pick,
+// then the safe default; every decision receipted into the
+// thread and the State tab's verdicts) and assembled by
+// bin/conversation-context (the adapter seam, §2). Replies
+// may carry typed proposals (§3): they render as cards
+// under the reply, and a card's Run tap — the person's act,
+// never the model's — executes through
+// bin/conversation-proposal for this surface's own kinds.
 Item {
   id: root
 
@@ -72,6 +86,7 @@ Item {
     return url.replace(/^file:\/\//, "")
   }
   readonly property string askPath: pluginDir + "bin/conversation-ask"
+  readonly property string proposalPath: pluginDir + "bin/conversation-proposal"
   readonly property string statePath: pluginDir + "bin/conversation-state"
   readonly property string capturePath: pluginDir + "bin/conversation-capture"
   readonly property string statusPath: pluginDir + "bin/conversation-status"
@@ -182,13 +197,41 @@ Item {
   property string liveReply: ""
   property int askElapsed: 0
 
+  // Surface routing (v0.4.0): the selector's working copy
+  // (persisted through bin/conversation-state as
+  // activeSurface), the last ask's route as the decide verb
+  // reported it in the meta event (data, not prose — §9.5),
+  // and the proposal tap's last outcome line.
+  property string activeSurface: "conversation"
+  property var routedInfo: null
+  property string proposalNotice: ""
+
   readonly property var threadModel: {
     var m = probe.thread.slice()
+    // Proposal cards need their record's id and surface at
+    // tap time; both ride the item here, where the model is
+    // assembled, rather than being re-derived in delegates.
+    for (var i = 0; i < m.length; i++) {
+      var item = m[i]
+      var copy = {}
+      for (var key in item) copy[key] = item[key]
+      var props = []
+      var raw = item.proposals || []
+      for (var j = 0; j < raw.length; j++) {
+        var p = {}
+        for (var pk in raw[j]) p[pk] = raw[j][pk]
+        p.recordId = item.id || ""
+        p.recordSurface = item.surface || "conversation"
+        props.push(p)
+      }
+      copy.proposals = props
+      m[i] = copy
+    }
     if (pendingAsk) m.push({ prompt: pendingAsk.prompt,
                              reply: liveReply,
                              pending: true,
                              failed: pendingAsk.failed === true,
-                             ts: "", model: "" })
+                             ts: "", model: "", proposals: [] })
     return m
   }
 
@@ -234,6 +277,7 @@ Item {
       captureDirFieldLoaded = true
       captureDirField = probe.captureDir
     }
+    activeSurface = probe.activeSurface
     // A panel left on the State or Docs tab reopens on it:
     // load that tab's surface once the settings land.
     if (activeTab === "state") root.refreshState()
@@ -248,6 +292,45 @@ Item {
     if (name === "capture") root.refreshCaptureStatus()
     if (name === "state") root.refreshState()
     if (name === "docs" && root.docsList.length === 0) root.loadDocs()
+  }
+
+  // The surface selector's pick is a panel control like
+  // every other: persisted by the state verb, and it is the
+  // decision seam's human decider — the decide verb reads
+  // the persisted value (and its presence) at ask time.
+  function selectSurface(id) {
+    if (root.activeSurface === id) return
+    root.activeSurface = id
+    root.saveSetting("activeSurface", id)
+  }
+
+  // A proposal card's tap: the person's act, executed by
+  // this panel's own proposal verb, which re-derives the
+  // proposal from the thread record — the panel's copy of
+  // the card is never what runs.
+  function runProposal(recordId, index) {
+    if (proposalProcess.running || !recordId) return
+    root.proposalNotice = ""
+    proposalProcess.command = [proposalPath, "run", recordId,
+      String(index)]
+    proposalProcess.running = true
+  }
+
+  function onProposalDone(output) {
+    var parsed = null
+    try {
+      parsed = JSON.parse(String(output || ""))
+    } catch (e) {
+      parsed = null
+    }
+    if (!parsed)
+      root.proposalNotice = "the proposal verb returned nothing readable"
+    else if (parsed.ok)
+      root.proposalNotice = String(parsed.note || "the proposal ran")
+    else
+      root.proposalNotice = String(parsed.reason
+        || "the proposal was refused")
+    probe.refresh()
   }
 
   function refreshState() {
@@ -412,6 +495,8 @@ Item {
     root.liveReply = ""
     root.askElapsed = 0
     root.notice = ""
+    root.routedInfo = null
+    root.proposalNotice = ""
     promptField.text = ""
     askProcess.command = [askPath, prompt]
     askProcess.running = true
@@ -427,7 +512,12 @@ Item {
       ev = null
     }
     if (!ev || !ev.event) return
-    if (ev.event === "delta") {
+    if (ev.event === "meta") {
+      // The route, as data (§9.5): the caption under the
+      // composer renders it; the panel adds no prose of its
+      // own about the decision.
+      if (ev.route) root.routedInfo = ev.route
+    } else if (ev.event === "delta") {
       root.liveReply = root.liveReply + String(ev.text || "")
     } else if (ev.event === "done") {
       root.liveReply = String(ev.reply || root.liveReply)
@@ -559,6 +649,19 @@ Item {
           root.captureNotice = "the capture ended without a result"
         root.refreshCaptureStatus()
       }
+    }
+  }
+
+  // A proposal card's tap runs here (bin/conversation-
+  // proposal). The verb prints one JSON object; the outcome
+  // line lands under the composer and the thread refreshes,
+  // so the card shows its ran state from the log's notes.
+  Process {
+    id: proposalProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) { root.onProposalDone(text) }
     }
   }
 
@@ -720,11 +823,58 @@ Item {
             }
           }
 
-          // ---- Chat tab: the original panel, unchanged. ----
+          // ---- Chat tab: the original panel, unchanged,
+          // plus the surface selector above it. ----
           ColumnLayout {
             Layout.fillWidth: true
             visible: root.activeTab === "chat"
             spacing: Style.space(10)
+
+          // The surface selector (§6a of the chat contract,
+          // SOM-DOC-11042): the registered surfaces the probe
+          // discovered. The pick is a panel control; the
+          // decision seam reads it as its human decider, and
+          // an explicit address in a message decides per-ask
+          // ahead of it. The caption states the routing rule
+          // in the open — no hidden routing.
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Surface"
+            visible: probe.surfaces.length > 0
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(6)
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                Repeater {
+                  model: probe.surfaces
+
+                  Button {
+                    required property var modelData
+                    text: String(modelData.displayName
+                      || modelData.surface)
+                    font.bold: root.activeSurface
+                      === String(modelData.surface)
+                    onClicked: root.selectSurface(
+                      String(modelData.surface))
+                  }
+                }
+
+                Item { Layout.fillWidth: true }
+              }
+
+              Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Qt.darker(Color.foreground, 1.6)
+                text: "Asks assemble through the selected surface's adapter. An explicit address in a message (forma: …) decides that ask. Every decision is receipted in the thread; the State tab's verdicts carry them."
+              }
+            }
+          }
 
           GroupBox {
             Layout.fillWidth: true
@@ -780,6 +930,104 @@ Item {
                     font.pixelSize: Style.font.body
                     wrapMode: TextEdit.Wrap
                   }
+
+                  // Proposal cards (§3): the reply's typed
+                  // proposals, validated before they were
+                  // recorded. A card is an offer, never an
+                  // execution — Run is the person's tap, and
+                  // only for this surface's own kinds; a
+                  // routed surface's proposals run from that
+                  // surface's panel, and a destructive card is
+                  // rendered distinctly and never tappable
+                  // here.
+                  Repeater {
+                    model: modelData.proposals || []
+
+                    GroupBox {
+                      required property var modelData
+                      Layout.fillWidth: true
+                      title: String(modelData.label
+                        || modelData.kind || "proposal")
+
+                      ColumnLayout {
+                        anchors.fill: parent
+                        spacing: Style.space(4)
+
+                        RowLayout {
+                          Layout.fillWidth: true
+                          spacing: Style.space(8)
+
+                          Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: modelData.risk === "destructive"
+                              ? "#c0392b" : Color.foreground
+                            font.pixelSize: Style.font.caption
+                            text: String(modelData.kind || "")
+                              + " · " + String(modelData.risk || "")
+                              + (modelData.ran
+                                ? " · ran"
+                                  + (modelData.runExit !== null
+                                    && modelData.runExit !== undefined
+                                    ? " · exit " + modelData.runExit
+                                    : "")
+                                : "")
+                          }
+
+                          Button {
+                            visible: modelData.risk !== "design"
+                            text: modelData.ran ? "Ran" : "Run"
+                            enabled: !modelData.ran
+                              && modelData.recordSurface
+                                === "conversation"
+                              && modelData.risk !== "destructive"
+                              && !proposalProcess.running
+                            onClicked: root.runProposal(
+                              modelData.recordId, modelData.index)
+                          }
+                        }
+
+                        Text {
+                          Layout.fillWidth: true
+                          wrapMode: Text.Wrap
+                          visible: !!modelData.runNote
+                          color: Qt.darker(Color.foreground, 1.4)
+                          font.pixelSize: Style.font.caption
+                          text: String(modelData.runNote || "")
+                        }
+
+                        Text {
+                          Layout.fillWidth: true
+                          wrapMode: Text.Wrap
+                          visible: modelData.recordSurface
+                              !== "conversation" && !modelData.ran
+                          color: Qt.darker(Color.foreground, 1.6)
+                          font.pixelSize: Style.font.caption
+                          text: "Runs from the "
+                            + String(modelData.recordSurface)
+                            + " panel — hub tap routing is a later slice."
+                        }
+
+                        Text {
+                          Layout.fillWidth: true
+                          wrapMode: Text.Wrap
+                          visible: modelData.risk === "destructive"
+                          color: "#c0392b"
+                          font.pixelSize: Style.font.caption
+                          text: "Destructive proposals are not tappable from this panel."
+                        }
+
+                        Text {
+                          Layout.fillWidth: true
+                          wrapMode: Text.Wrap
+                          visible: modelData.risk === "design"
+                          color: Qt.darker(Color.foreground, 1.6)
+                          font.pixelSize: Style.font.caption
+                          text: "Design proposal — the statement is the deliverable; nothing runs."
+                        }
+                      }
+                    }
+                  }
                 }
 
                 Text {
@@ -831,6 +1079,32 @@ Item {
                 visible: root.notice !== ""
                 text: root.notice
                 color: "#c0392b"
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              // The last ask's route, verbatim from the
+              // decide verb's meta event (§9.5: data, not
+              // prose). Shown only when the turn left this
+              // surface — a conversation turn needs no label.
+              Text {
+                Layout.fillWidth: true
+                visible: !!root.routedInfo
+                  && String(root.routedInfo.surface || "conversation")
+                    !== "conversation"
+                text: "routed to "
+                  + String(root.routedInfo.surface || "")
+                  + " · " + String(root.routedInfo.backend || "")
+                color: Qt.darker(Color.foreground, 1.6)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                visible: root.proposalNotice !== ""
+                text: root.proposalNotice
+                color: Qt.darker(Color.foreground, 1.4)
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
               }

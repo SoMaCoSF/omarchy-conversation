@@ -576,3 +576,279 @@ state store's new tab values.
 - Local only: the omarchy-conversation repo still serves
   0.1.0; 0.3.0 lands there on the founder's tap, in the
   separately gated landing.
+
+## Landing — v0.3.0 in its repo (2026-12-02)
+
+Pushed on the founder's confirmation (19:15 PT) via the landing clone:
+SoMaCoSF/omarchy-conversation main @ `a6cb12b65f3b8b86c1407af268a0b19e4b49bdef`
+(git ls-remote == local HEAD). The working tree was verified byte-identical
+to the frozen dist zip before landing (no 0.4.0/11042 material present);
+suite 63/63 run from the staged landed bytes. The two stray __pycache__
+artifacts tracked in the initial publish were dropped in the same commit.
+
+## v0.4.0 — chat-contract conformance, iteration 1 (SOM-DOC-11042)
+
+Founder order 2026-12-02: "its time to start iterating the
+conversation panel." The spec already existed — §6a of the
+chat contract (SOM-DOC-11018) sized this panel's conformance
+at MEDIUM (~250–400 lines), §9 (SOM-DOC-11029) designed the
+decision seam with this panel as its first consumer, and
+the Tessera×Jevie router record (SOM-DOC-11030) fixed which
+classes this surface registers. This build implements that
+spec; it does not redesign it. Local only — no push; the
+repo serves 0.3.0 (landed above) and 0.4.0 lands on the
+founder's tap like the rounds before it.
+
+### What conformance means here
+
+The panel stops being a chat that merely resembles the
+contract and becomes an instance of it: it registers
+itself, its context assembly is the contract's adapter as a
+named seam, its asks are routed by the contract's decision
+seam with receipted decisions, and its replies carry the
+contract's typed proposals under the contract's tap
+discipline.
+
+```mermaid
+flowchart LR
+  OP["operator message"] --> ASK["bin/conversation-ask"]
+  ASK --> DEC["bin/conversation-decide<br/>surface-route: rule → typed (stub) → human → safe default"]
+  DEC -->|"receipt: note record + ST5 verdict"| LOG[("shared log<br/>mem.jsonl")]
+  DEC -->|"choice + stripped prompt"| CTX["bin/conversation-context<br/>routed adapter > mem-context > history"]
+  CTX --> ASK
+  ASK --> SERVE["local serve<br/>/v1/chat/completions"]
+  SERVE -->|"reply"| PROP["proposal extraction<br/>registered kinds, host-confined runVerb"]
+  PROP -->|"ask record + done event"| LOG
+  LOG --> PANEL["Panel.qml<br/>selector · thread · proposal cards"]
+  PANEL -->|"Run tap (the person's act)"| RUN["bin/conversation-proposal<br/>re-derive · run once · note the result"]
+  RUN --> LOG
+```
+
+### 1 · Surface registration — shipped
+
+`chat-surface.json` at the tree root — the fleet's first
+real registration file (§1). It declares surface
+`conversation`, displayName, adapter
+`bin/conversation-context`, modes `plain`/`machine`,
+threadKey `conversation`, proposalKinds `[capture]`, and
+the `surface-route` decision class (§9 below). A test
+parses it against the contract's field list, decision-class
+fields included. Discovery (in `bin/surfacelib.py`, the
+shared conformance library): this tree's registration
+first — it cannot be shadowed by a same-id file elsewhere —
+then `$CONVERSATION_PLUGINS_DIR`, this plugin's parent dir,
+and `~/.config/omarchy/plugins`, first valid registration
+per surface id; invalid files are skipped silently (a
+broken sibling never breaks the hub). The probe surfaces
+the discovered set to the panel; the selector renders it.
+
+One deliberate deviation from §6a item 2's letter, stated:
+the selector lives at the head of the Chat tab, not in a
+panel header — this panel's header is its tab bar, and the
+selector is the first control of the tab it governs. The
+state key is `activeSurface` exactly as §6a names it, with
+one refinement: it is NOT in `bin/conversation-state`'s
+defaults, so the key exists in `ui-state.json` only when
+the operator has set it. That presence is the human
+decider's signal (§9) — a defaulted key could not
+distinguish "never chosen" from "chose conversation".
+
+### 2 · The adapter as a named seam — shipped
+
+`bin/conversation-context` is the panel's context assembly
+refactored into the contract's separable adapter (§2,
+§6a item 4: "the conversation surface registers with an
+adapter = today's assembly" — the assembly is now a verb,
+not a branch inside the ask). It emits ONE composed block
+plus the turn's history and machine line, from the closed
+emission list, in the precedence of SOM-DOC-11030 class (d)
+context-compose:
+
+1. `routed-adapter` — the routed surface's registered
+   adapter verb (its block; for surfaces with proposal
+   kinds, the seam appends the §3 proposal-form teaching,
+   the forma discipline);
+2. `mem-context` — the fleet memory block, unchanged (the
+   mem panel's settings still own its budget);
+3. `history` — the routed surface's own exchanges only
+   (the surface is the thread key, §4), depth from this
+   panel's setting;
+4. `machine-context` — the machine line, this panel's own
+   setting, unchanged.
+
+An emission outside the list is refused by name (the seam's
+`--only` is the testable surface of the closed list).
+Truncation: a character budget over block + history +
+machine line; history sheds its OLDEST exchanges first and
+the shedding is counted in the output; blocks are never
+dropped. `bin/conversation-ask` calls the seam as a
+subprocess (env override `$CONVERSATION_CONTEXT`, the
+fleet's set-but-invalid-means-absent discipline); when the
+seam cannot run, the ask falls back to the pre-conformance
+in-process assembly and the meta event carries
+`contextFallback` — stated, never silent. The 63 prior
+tests are the wire-equivalence proof: thread-aware asks,
+streaming + one retry, and the mem-context meta shape are
+byte-identical on the conversation surface.
+
+### 3 · surface-route — registered, rule backend live
+
+`bin/conversation-decide` runs the registered chain on
+every ask (after the model check — a down serve writes no
+receipts, exactly as before):
+
+- **rule (LIVE).** One deterministic rule: an explicit
+  address. A prompt of the form `<surface>: <text>` whose
+  prefix is a registered surface routes to that surface,
+  backend id `rule:explicit-address`, and the wire prompt
+  is the stripped remainder (the thread record keeps the
+  operator's own words). A prefix naming no registered
+  surface is a stated no-hit — the words stay in the
+  prompt, the miss is named in the chain. Nothing else is
+  a rule: no keyword scoring, no heuristics.
+- **typed (NAMED STUB).** The step probes for a backend
+  verb (`$JEVIE_DECIDE`, a sibling `somacomarchy.jevie`
+  tree, PATH) and ALWAYS reports `unavailable` with the
+  reason on its face: the typed backend is
+  `bin/jevie-decide` (SOM-DOC-11029 §9.3), the named next
+  slice, gated on the founder's Jevie hold. A present-but-
+  unwired verb is named as such. Per §9.1.1 the chain falls
+  to the NEXT decider — never silently to the chat model;
+  the model is not a decider in this chain at all (§9.5).
+- **human.** The selector's persisted pick: `activeSurface`
+  present in the state file and naming a registered
+  surface decides, backend id `human`. Present-but-
+  unregistered is stated and falls through; absent is
+  stated and falls through.
+- **safe default.** An exhausted chain lands on the
+  class's `safeDefault`, `conversation`, decider id
+  `safe-default` — a named outcome, not a silent one.
+
+**Receipts (§9.2).** Every fresh decision appends one
+imbuuid-mem-envelope note record to the shared log:
+`{kind: "note", body: {surface: "conversation", decision:
+{class: "surface-route", options: [ids], choice, backend,
+cacheKey, contextDigest}}}` — and one line to this panel's
+`verdicts.jsonl`, so the State tab's ST5 shows decisions
+through the existing verdicts mechanism. The cache key is
+§9.2's derivation over the class, the sorted option
+(id, description) pairs, the context digest (sha256 of the
+prompt — this surface's canonical context at this slice),
+and the deciding backend id. A repeat ask with the same
+key returns the receipted decision (`decider: "cache"`)
+and writes NO second receipt — proven in the suite.
+Fallthrough proof, from the suite's decide matrix: an
+unregistered address falls rule → typed-unavailable →
+human-absent → safe-default with every step's outcome and
+reason in the returned chain; nothing in the chain ever
+consults the chat model.
+
+### 4 · Proposal vocabulary — shipped, scoped
+
+Replies are scanned for the contract's fenced form
+(``` ```chat-proposal ```, one JSON object per block — the
+forma parser's discipline, mirrored in `surfacelib`):
+shape-checked against `{kind, label, payload, runVerb,
+risk}`, kind confined to the ACTIVE surface's registered
+vocabulary, runVerb confined to an existing executable
+inside THAT surface's tree (path escapes rejected), cap of
+four per reply. Validated proposals ride the ask record
+and the done event; the panel renders them as cards under
+the reply (label, kind · risk · ran state, the run's note).
+
+Execution is the tap: `bin/conversation-proposal run
+<record-id> <index>` re-derives the proposal from the
+thread record (never the panel's copy), re-validates it
+against the live registration, refuses a second run,
+executes, and returns the result to the thread as a note
+record (`body.ranFor`) — the forma discipline, verbatim in
+shape. In this build the runner executes this surface's
+own `capture` kind (through `bin/conversation-capture`).
+
+Two scopings, stated rather than half-built:
+
+- **Routed surfaces' proposals render but do not run from
+  here.** §6a item 3 wants card taps routed to the
+  surface's run verb with the result appended to THAT
+  surface's thread — but the fleet has no standardized
+  run-by-record convention across surface chat bins (forma
+  and RYD each carry their own), and this panel's thread
+  IS the shared log while theirs are per-surface files.
+  Inventing the convention inside this iteration would
+  redesign the spec the founder ordered built, not built
+  to. The cards render with Run disabled and the reason on
+  the card. The convention — a surface chat bin accepting
+  `run <record-id> <index>` against its own thread — is
+  SMALL (~40 lines per surface bin plus the hub's routing
+  branch) and is the named leftover.
+- **Conversation-turn proposal teaching is not emitted.**
+  The seam teaches the fenced form on routed turns (inside
+  the adapter block); on conversation turns the model is
+  not told the form, because any always-on extra system
+  message changes the wire shape the prior suite pins.
+  Extraction still runs on conversation turns (a model
+  that produces the form unprompted gets validated cards).
+  Teaching on conversation turns = one system message +
+  re-baselining two wire assertions — named, sized, the
+  panel owner's call.
+
+Destructive proposals: extracted and rendered distinctly
+(red, named), never tappable from this panel, refused by
+the verb whatever the surface — §3's off-by-default, held.
+Design proposals render as statements; nothing runs.
+
+### Tests
+
+84 total, all green on final bytes: the 63 prior (two
+recorded edits — the manifest version assertion moves to
+0.4.0, and the thread test selects the ask record from the
+log instead of counting lines, because the log now also
+carries decision receipts; no assertion was weakened) plus
+21 conformance tests in `tests/test_conformance.py`:
+registration against the contract's field list +
+validation failures named; discovery (own registration
+unshadowable, sibling found); the seam's closed list (an
+unlisted emission refused by name), precedence (adapter
+block before memory block in the composed block), and
+history-first truncation with both blocks intact; the
+decide matrix (rule hit + prefix strip, unregistered
+address fallthrough, typed unavailable with its reason,
+human selector, safe default, the §9 receipt's body shape,
+the ST5 verdict line, the cache returning the second
+identical decision with no second receipt); proposal
+extraction/validation (unregistered kind, runVerb escape,
+cap, design without runVerb); the tap verb end to end
+against the faked capture route (runs once, second run
+refused, result noted; a routed record refused by name);
+an end-to-end routed ask against a fake serve (the adapter
+block on the wire as the system message, the prefix
+stripped from the wire prompt and kept in the record,
+proposals riding the done event and the record); and
+string-level QML assertions for the selector, the cards,
+and the routed caption.
+
+### Honest remainders
+
+- **QML rendering UNVERIFIED** — no QML runtime on this
+  VM. Delimiter balance on final bytes: Panel.qml braces
+  262/262, parens 430/430, brackets 34/34; Probe.qml
+  12/12, 35/35, 7/7. The selector, cards, and caption are
+  exercised at the verb layer and by string-level
+  assertions only; the first device open is the acceptance
+  test, as with every round.
+- **§6a leftovers, named:** the fleet run-by-record
+  convention for routed card taps (above); conversation-
+  turn proposal teaching (above); the typed backend —
+  `bin/jevie-decide` in a `somacomarchy.jevie` tree
+  (SOM-DOC-11029 §9.6 sizing, SMALL–MEDIUM ~150–250 lines)
+  — is the named next slice, behind the founder's Jevie
+  decisions (the wrap's home; whether `model` may sit in a
+  decider chain; receipt visibility). §6(c)'s web-dashboard
+  embed remains specified-not-built, as the contract left
+  it.
+- The decision receipt's `options` field carries the
+  option ids (the §9.3 receipt bullet's minimum); the full
+  (id, description) pairs live inside the cache key's
+  derivation, reproducible from the registrations.
+- Local only: nothing pushed. The repo serves 0.3.0; this
+  tree is 0.4.0 and grades `ahead` against it by design.

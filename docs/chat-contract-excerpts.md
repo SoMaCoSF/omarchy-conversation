@@ -1,5 +1,6 @@
-<!-- SOM-DOC-11038 | named excerpts of SOM-DOC-11018 for the
-     Docs seat of somacomarchy.conversation | SoMaCoSF -->
+<!-- SOM-DOC-11038, re-excerpted SOM-DOC-11042 | named
+     excerpts of SOM-DOC-11018 for the Docs seat of
+     somacomarchy.conversation | SoMaCoSF -->
 
 # The chat contract — sections this panel implements
 
@@ -15,11 +16,18 @@ to be the contract.
 
 This panel's standing under the contract: it is the
 standalone embedding (§6(a) of the canonical) — the talk surface
-itself. Its context assembly is bin/conversation-ask (recent
-thread exchanges + the imbuuid-mem context block, §2's adapter
-law applied to the fleet memory), its thread is the shared
-log (§4's envelope over the Tessera harness log), and its
-serving is §5 unchanged.
+itself, and since v0.4.0 (SOM-DOC-11042) a conforming one.
+It ships its own registration as `chat-surface.json` in this
+tree (§1 — the fleet's first real registration file). Its
+context assembly is the named adapter seam,
+bin/conversation-context (§2's adapter law; §6(a) item 4's
+"today's assembly" made separable): one composed block from
+the closed emission list — routed adapter, memory context,
+history, machine context — with routed adapter > mem-context
+> history precedence and history truncating first. Its
+thread is the shared log (§4's envelope over the Tessera
+harness log), its decisions are §9's (see the pointer at the
+end), and its serving is §5 unchanged.
 
 ## 1 · Surface registration
 
@@ -146,6 +154,57 @@ panel law, no file editing.
 
 ---
 
+## 6(a) · The standalone embedding — this panel
+
+**(a) Standalone surface.** The conversation panel
+(somacomarchy.conversation) is the fleet's free-standing chat.
+Conformance — what it needs to become surface-aware, SPECIFIED
+here, NOT built in this round (it works today; the refactor is
+a follow-on the founder taps):
+
+1. Surface discovery: read `chat-surface.json` from sibling
+   plugin dirs (`~/.config/omarchy/plugins/*/chat-surface.json`);
+   unregistered siblings are simply absent from the selector.
+2. A surface selector control in the panel header (panel law:
+   persisted by `bin/conversation-state` as `activeSurface`,
+   default `conversation`).
+3. Ask-path delegation: when `activeSurface != conversation`,
+   `bin/conversation-ask` assembles context by running the
+   selected surface's registered adapter verb (the same
+   graceful-absence discipline as its existing mem-context
+   fetch: absence is stated in the meta event, never silent),
+   extracts that surface's proposals per its registered
+   encoding, and renders them as cards whose taps route to the
+   surface's run verb (a subprocess on the host bin, result
+   appended to THAT surface's thread as a system note).
+4. The `conversation` surface itself registers with an adapter
+   = today's assembly (mem-context + machine line), so the
+   standalone chat is instance #0 of its own contract.
+
+Size: **MEDIUM** — ≈250–400 lines across Panel.qml (selector +
+proposal cards in the delegate), conversation-ask (adapter
+branch + proposal extraction), conversation-state (one key),
+plus tests mirroring the forma/RYD suites. The risk is
+concentrated in the delegate growth; the bins are mechanical.
+
+*Standing note (SOM-DOC-11042, not part of the excerpt):*
+this panel's v0.4.0 build implements the four items — with
+two stated deltas, recorded in BUILD.md. Item 2's selector
+lives at the head of the Chat tab (the panel's header is the
+tab bar; the selector is the first control of the tab it
+governs), and `activeSurface` is deliberately absent from
+the state verb's defaults: the key exists only once the
+operator sets it, and that presence is the decision seam's
+human-decider signal (§9). Item 3's card taps execute for
+this surface's own kinds through bin/conversation-proposal;
+a routed surface's cards render with their Run control
+disabled and the reason on the card, because the fleet has
+no standardized run-by-record convention across surface
+chat bins yet — the convention is the named leftover, sized
+in BUILD.md.
+
+---
+
 ## 9 · The decision seam — this panel's part (pointer)
 
 The contract's §9 (addendum, SOM-DOC-11029) names this panel
@@ -153,10 +212,20 @@ as the decision seam's first consumer, with `surface-route`
 as its first decision class, worked end to end in §9.4 of the
 canonical: option set = the registered surfaces, decider
 order rule -> typed -> human, safeDefault `conversation`,
-every decision receipted into the thread. That class is
-DESIGN today — no decider is wired in this build — and the
-worked example lives in the canonical §9.4 and in this tree's
-BUILD.md pointer (SOM-DOC-11029 section). It is named here so
-the Docs seat does not present the contract as smaller than
-it is.
+every decision receipted into the thread.
+
+Standing (SOM-DOC-11042): the class is REGISTERED in this
+tree's chat-surface.json and the RULE backend is wired —
+bin/conversation-decide runs the chain on every ask. The
+rule step decides explicit surface addresses (`forma: …`);
+the typed step is a named stub (its backend is
+bin/jevie-decide, SOM-DOC-11029 §9.3, the named next slice)
+and reports unavailable-with-reason, falling through exactly
+as §9.1.1 specifies; the human step reads the selector's
+persisted pick; an exhausted chain lands on the safe
+default. Receipts land in the thread as note records with
+`body.decision`, and in the State tab's verdicts. The full
+worked example lives in the canonical §9.4; this tree's
+BUILD.md (SOM-DOC-11042 section) records the implementation
+and its fallthrough proof.
 

@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11042 | somacomarchy.conversation | SoMaCoSF
+"""The decision seam's first live backend call: surface-route
+for the conversation surface (chat contract §9, SOM-DOC-11029;
+worked end to end in §9.4; hub form in SOM-DOC-11030).
+
+One decision per call, over the CLOSED option set §9.4
+specifies: `conversation` plus every surface discovered from
+a sibling chat-surface.json at ask time (§6a discovery). The
+decider chain is the registration's own (chat-surface.json:
+rule -> typed -> human, backend "jevie", safeDefault
+"conversation"):
+
+  rule    deterministic, local, free. One rule in this build:
+          explicit address — a leading `<surface>:` prefix
+          naming a registered option decides, and the prefix
+          is stripped from the prompt the model sees. An
+          address naming an UNregistered surface is not a
+          rule hit; the chain falls through with the miss
+          recorded.
+  typed   a NAMED STUB in this build, behind the Jevie hold:
+          the step exists in the chain, looks for the backend
+          verb (bin/jevie-decide — $JEVIE_DECIDE, then the
+          sibling somacomarchy.jevie tree, then PATH), and
+          reports unavailable-with-reason either way. Wiring
+          the §9.2 call is the named next slice; this build
+          never calls a backend and never fabricates a
+          distribution.
+  human   the operator's standing pick: the surface
+          selector's persisted value (ui-state.json's
+          activeSurface, written by the panel control). A
+          selector value naming a surface that is no longer
+          registered cannot be honored — the closed set
+          binds — and the chain falls through with that
+          recorded too.
+  (end)   the class's safeDefault, "conversation" — the
+          panel talking to itself, the pre-contract behavior.
+
+Fallback law (§9.1.1): an absent or failed decider falls to
+the NEXT named decider, never silently to the chat model;
+the model is not in this class's chain at all. Every path
+ends in exactly one receipt: a note record in the shared
+thread (imbuuid-mem envelope, kind "note", body.surface
+"conversation", body.decision per §9.2) plus one line in the
+state dir's verdicts.jsonl, where the State tab's ST5 shows
+it through the existing verdicts mechanism. A repeat call
+whose cache key (§9.2) matches a receipted decision returns
+that decision and writes nothing — the original receipt
+stands.
+
+Output: one JSON object on stdout:
+  {class, choice, decider, backend, options, cacheKey,
+   contextDigest, cached, prompt, chain, receipt}
+`prompt` is the operator's prompt with any explicit address
+stripped — the text the turn should actually send. Exit 0 on
+every handled path; 2 is usage error. This verb decides; it
+executes nothing (§9.5: the router returns a choice, host
+code runs its own verbs).
+
+Usage: conversation-decide <prompt...>
+"""
+
+import json
+import os
+import re
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import surfacelib as lib  # noqa: E402
+
+CLASS = "surface-route"
+_ADDRESS = re.compile(r"^([a-z0-9][a-z0-9-]*):[ \t]+(\S.*)$",
+                      re.DOTALL)
+
+
+def selector_state():
+    """The selector's persisted value and whether the operator
+    set it. Presence is the signal: activeSurface is not one
+    of conversation-state's defaulted keys, so the key exists
+    in ui-state.json only when the panel control wrote it."""
+    path = os.path.join(lib.conversation_state_dir(), "ui-state.json")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return None, False
+    if isinstance(raw, dict) and isinstance(raw.get("activeSurface"), str):
+        return raw["activeSurface"], True
+    return None, False
+
+
+def find_typed_backend():
+    """Locate a bin/jevie-decide verb, or None. Discovery:
+    $JEVIE_DECIDE (set-but-invalid means absent, the fleet's
+    override discipline), then the sibling jevie plugin tree,
+    then PATH. This build reports the step unavailable either
+    way (see the header); the lookup exists so the reason can
+    say which case it is."""
+    override = os.environ.get("JEVIE_DECIDE")
+    if override:
+        if os.path.isfile(override) and os.access(override, os.X_OK):
+            return override
+        return None
+    here = os.path.dirname(os.path.abspath(__file__))
+    sibling = os.path.normpath(os.path.join(
+        here, "..", "..", "somacomarchy.jevie", "bin", "jevie-decide"))
+    if os.path.isfile(sibling) and os.access(sibling, os.X_OK):
+        return sibling
+    return shutil.which("jevie-decide")
+
+
+def decide(prompt):
+    registrations = lib.discover_registrations()
+    own = registrations.get(lib.SURFACE) \
+        or lib.load_registration(lib.plugin_dir()) or {}
+    klass = lib.decision_class(own, CLASS) or {}
+    backend_id = klass.get("backend") or "jevie"
+    safe_default = klass.get("safeDefault") or "conversation"
+
+    options = []
+    for surface in sorted(registrations):
+        reg = registrations[surface]
+        options.append({
+            "id": surface,
+            "description": reg.get("description")
+            or reg.get("displayName") or surface})
+    if lib.SURFACE not in [o["id"] for o in options]:
+        options.append({"id": lib.SURFACE,
+                        "description": "general chat with the "
+                                       "local model"})
+        options.sort(key=lambda o: o["id"])
+    option_ids = [o["id"] for o in options]
+
+    digest = lib.context_digest(prompt)
+    key = lib.cache_key(CLASS, options, digest, backend_id)
+
+    cached = lib.find_decision(key)
+    if cached:
+        return {"class": CLASS, "choice": cached.get("choice"),
+                "decider": "cache", "backend": cached.get("backend"),
+                "options": option_ids, "cacheKey": key,
+                "contextDigest": digest, "cached": True,
+                "prompt": prompt,
+                "chain": [{"decider": "cache", "outcome": "hit",
+                           "note": "the receipted decision stands; "
+                                   "no decider ran, no record "
+                                   "written"}],
+                "receipt": None}
+
+    chain = []
+    choice = None
+    decider = None
+    backend = None
+    wire_prompt = prompt
+
+    # -- rule: explicit address --------------------------------
+    match = _ADDRESS.match(prompt)
+    if match and match.group(1) in option_ids:
+        choice = match.group(1)
+        wire_prompt = match.group(2).strip()
+        decider, backend = "rule", "rule:explicit-address"
+        chain.append({"decider": "rule", "outcome": "decided",
+                      "rule": "explicit-address",
+                      "note": "the operator addressed %s:" % choice})
+    else:
+        note = "no explicit address"
+        if match:
+            note = ("address %r names no registered surface"
+                    % match.group(1))
+        chain.append({"decider": "rule", "outcome": "no-hit",
+                      "note": note})
+
+    # -- typed: the named stub ----------------------------------
+    if choice is None:
+        found = find_typed_backend()
+        reason = ("the typed backend %r is a named stub in this "
+                  "build — bin/jevie-decide (SOM-DOC-11029 §9.3) "
+                  "is the next slice; no backend was called"
+                  % backend_id)
+        if found:
+            reason += ("; a jevie-decide verb is present at %s "
+                       "but not wired" % found)
+        chain.append({"decider": "typed", "outcome": "unavailable",
+                      "reason": reason})
+
+    # -- human: the selector's standing pick --------------------
+    if choice is None:
+        selector, pinned = selector_state()
+        if pinned and selector in option_ids:
+            choice = selector
+            decider, backend = "human", "human"
+            chain.append({"decider": "human", "outcome": "decided",
+                          "note": "the surface selector's "
+                                  "persisted pick"})
+        elif pinned:
+            chain.append({"decider": "human",
+                          "outcome": "unavailable",
+                          "reason": "the selector's pick %r is "
+                                    "not a registered surface"
+                                    % selector})
+        else:
+            chain.append({"decider": "human", "outcome": "absent",
+                          "reason": "the surface selector has "
+                                    "not been set by the operator"})
+
+    # -- chain exhausted: the safe default -----------------------
+    if choice is None:
+        choice = safe_default
+        decider, backend = "safe-default", "safe-default"
+        chain.append({"decider": "safe-default",
+                      "outcome": "decided",
+                      "note": "the chain was exhausted; the "
+                              "class's safeDefault applies"})
+
+    decision = {"class": CLASS, "options": option_ids,
+                "choice": choice, "backend": backend,
+                "cacheKey": key, "contextDigest": digest}
+    record = {
+        "id": lib.mint_id(),
+        "idStatus": "PROVISIONAL",
+        "ts": lib.now_iso(),
+        "kind": "note",
+        "summary": "decision %s → %s" % (CLASS, choice),
+        "body": {"surface": lib.SURFACE, "decision": decision},
+    }
+    lib.append_record(record)
+    lib.append_verdict("decision %s → %s · %s"
+                       % (CLASS, choice, backend))
+    return {"class": CLASS, "choice": choice, "decider": decider,
+            "backend": backend, "options": option_ids,
+            "cacheKey": key, "contextDigest": digest,
+            "cached": False, "prompt": wire_prompt,
+            "chain": chain, "receipt": record["id"]}
+
+
+def main(argv):
+    prompt = " ".join(argv[1:]).strip()
+    if not prompt:
+        print("usage: conversation-decide <prompt...>",
+              file=sys.stderr)
+        return 2
+    print(json.dumps(decide(prompt), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11042 | somacomarchy.conversation | SoMaCoSF
+"""The proposal tap verb for the conversation surface (chat
+contract §3, SOM-DOC-11018; conformance SOM-DOC-11042).
+
+A proposal card's tap lands here. The discipline is the forma
+precedent's: the verb RE-DERIVES the proposal from the thread
+record (never from the panel's copy), re-validates it against
+the surface's registered vocabulary, refuses a second run,
+executes through the host's own verb, and returns the result
+to the thread as a system note (kind "note", body.ranFor) —
+the model learns outcomes from notes, never from its own
+claims.
+
+This build executes the CONVERSATION surface's own kind:
+
+  capture (act) — payload {"captureKind": one of the capture
+  verb's kinds}; runs bin/conversation-capture with that
+  kind. runVerb must be exactly that bin.
+
+Proposals recorded against a ROUTED surface render as cards
+in the panel but do not run from here: their run verbs belong
+to the other surface, whose own chat bin owns its
+run-by-record protocol (§6a's tap routing awaits a fleet
+run-by-record convention — sized in BUILD.md). The refusal
+says so, by name. A destructive proposal never runs from
+here, whatever its surface (§3: off by default, and no
+instance here enables it).
+
+Output: one JSON object. Exit 0 when the proposal ran (the
+note carries the run verb's own exit); 2 for every refusal,
+with the reason in the object. The run itself never fails
+silently: a run verb that errors lands in the note with its
+exit and its output's tail.
+
+Usage: conversation-proposal run <record-id> <index>
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import surfacelib as lib  # noqa: E402
+
+CAPTURE_KINDS = ["fullscreen", "region", "windows", "smart",
+                 "scroll"]
+RUN_TIMEOUT = 240  # the capture pickers take human time
+
+
+def refuse(reason):
+    print(json.dumps({"ok": False, "reason": reason}))
+    return 2
+
+
+def find_record(record_id):
+    for record in lib.read_records():
+        if record.get("id") == record_id:
+            return record
+    return None
+
+
+def already_ran(record_id, index):
+    for record in lib.read_records():
+        body = record.get("body") or {}
+        if record.get("kind") == "note" \
+                and body.get("ranFor") == record_id \
+                and body.get("index") == index:
+            return True
+    return False
+
+
+def append_note(text, record_id, index, exit_code, surface):
+    note = {
+        "id": lib.mint_id(),
+        "idStatus": "PROVISIONAL",
+        "ts": lib.now_iso(),
+        "kind": "note",
+        "summary": ("proposal ran — %s" % text)[:240],
+        "body": {"surface": surface, "text": text,
+                 "ranFor": record_id, "index": index,
+                 "exit": exit_code},
+    }
+    lib.append_record(note)
+    return note
+
+
+def run(record_id, index):
+    record = find_record(record_id)
+    if record is None:
+        return refuse("no record %s in the thread" % record_id)
+    body = record.get("body") or {}
+    proposals = body.get("proposals") or []
+    if not isinstance(index, int) or index < 0 \
+            or index >= len(proposals):
+        return refuse("no proposal %s on that record" % (index,))
+    prop = proposals[index]
+    surface = body.get("surface") or lib.SURFACE
+
+    if prop.get("risk") == "destructive":
+        return refuse("destructive proposals do not run from "
+                      "this panel (§3: off by default)")
+    if prop.get("risk") == "design":
+        return refuse("a design proposal has no execution — "
+                      "the card is the deliverable")
+    if surface != lib.SURFACE:
+        return refuse("this proposal belongs to the %s surface "
+                      "— it runs from that surface's own panel; "
+                      "hub tap routing awaits the fleet "
+                      "run-by-record convention" % surface)
+
+    # Re-validate against the live registration, not the
+    # record's say-so: the record is history, the registry is
+    # the law.
+    registrations = lib.discover_registrations()
+    own = registrations.get(lib.SURFACE) or {}
+    kinds = own.get("proposalKinds") or []
+    checked = lib._validate_proposal(prop, kinds, lib.plugin_dir())
+    if checked is None:
+        return refuse("the recorded proposal no longer "
+                      "validates against the registration")
+    if already_ran(record_id, index):
+        return refuse("that proposal already ran — a tap "
+                      "executes one proposal once")
+
+    if checked["kind"] != "capture" \
+            or checked["runVerb"] != "bin/conversation-capture":
+        return refuse("kind %r has no runner in this build"
+                      % checked["kind"])
+    kind = (checked["payload"] or {}).get("captureKind") \
+        or "fullscreen"
+    if kind not in CAPTURE_KINDS:
+        return refuse("captureKind %r is not one of the "
+                      "capture verb's kinds" % (kind,))
+
+    exe = os.path.join(lib.plugin_dir(), "bin",
+                       "conversation-capture")
+    try:
+        out = subprocess.run([exe, "capture", kind],
+                             capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
+        exit_code = out.returncode
+        raw = (out.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        exit_code = -1
+        raw = ""
+        err = str(exc)
+    else:
+        err = None
+    result = None
+    if raw:
+        try:
+            result = json.loads(raw.splitlines()[-1])
+        except ValueError:
+            result = None
+    if isinstance(result, dict) and result.get("ok") \
+            and result.get("capture"):
+        cap = result["capture"]
+        text = "capture saved — %s (%s)" % (
+            cap.get("name") or "capture", kind)
+        if result.get("recordId"):
+            text += " · record %s" % result["recordId"]
+    elif isinstance(result, dict):
+        text = "capture refused — %s" % (
+            result.get("reason") or "the capture verb said no")
+    elif err:
+        text = "capture failed to start — %s" % err
+    else:
+        text = "capture ended without a readable result (exit %d)" \
+            % exit_code
+    note = append_note(text, record_id, index, exit_code, surface)
+    print(json.dumps({"ok": True, "ran": checked["kind"],
+                      "exit": exit_code, "note": text,
+                      "noteId": note["id"]}))
+    return 0
+
+
+def main(argv):
+    if len(argv) == 4 and argv[1] == "run":
+        try:
+            index = int(argv[3])
+        except ValueError:
+            return refuse("index must be an integer")
+        return run(argv[2], index)
+    print("usage: conversation-proposal run <record-id> <index>",
+          file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

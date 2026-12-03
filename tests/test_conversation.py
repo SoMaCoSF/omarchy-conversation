@@ -273,11 +273,18 @@ class TestEndToEnd(EnvCase):
                          [{"role": "user", "content": "first question"}])
 
         # The exchange landed in the shared log, full text, in the
-        # harness envelope.
+        # harness envelope. (SOM-DOC-11042: the log also carries
+        # the ask's surface-route decision receipt — a note
+        # record the decide verb writes before the exchange.
+        # The assertion selects the ask record rather than
+        # counting lines; the receipt itself is graded by the
+        # conformance suite.)
         with open(os.path.join(self.tess_dir, "mem.jsonl")) as fh:
             lines = fh.readlines()
-        self.assertEqual(len(lines), 1)
-        rec = json.loads(lines[0])
+        records = [json.loads(line) for line in lines if line.strip()]
+        asks = [r for r in records if r["kind"] == "ask"]
+        self.assertEqual(len(asks), 1)
+        rec = asks[0]
         self.assertEqual(rec["kind"], "ask")
         self.assertEqual(rec["idStatus"], "PROVISIONAL")
         self.assertEqual(rec["body"]["prompt"], "first question")
@@ -483,7 +490,7 @@ class TestManifestDoors(unittest.TestCase):
     def test_version_kinds_and_entry_points(self):
         m = self.manifest()
         self.assertEqual(m["id"], "somacomarchy.conversation")
-        self.assertEqual(m["version"], "0.3.0")
+        self.assertEqual(m["version"], "0.4.0")
         self.assertEqual(m["kinds"], ["service", "bar-widget", "panel"])
         self.assertEqual(m["entryPoints"]["barWidget"], "BarWidget.qml")
         self.assertEqual(m["entryPoints"]["panel"], "Panel.qml")

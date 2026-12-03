@@ -100,10 +100,26 @@ Item {
   readonly property string captureDir: settings && settings.captureDir
     ? String(settings.captureDir) : ""
 
-  // The thread: [{ts, prompt, reply, model}] from the shared
-  // memory log's ask records — it persists across panel opens
-  // because the log does.
+  // The thread: [{id, ts, prompt, reply, model, surface,
+  // proposals}] from the shared memory log's ask records — it
+  // persists across panel opens because the log does. Each
+  // proposal carries its ran state from the thread's notes.
   readonly property var thread: status && Array.isArray(status.thread)
     ? status.thread : []
   readonly property int memCount: status ? Number(status.memCount || 0) : 0
+
+  // Registered chat surfaces (§6a discovery, SOM-DOC-11042):
+  // [{surface, displayName, modes, proposalKinds}] from the
+  // probe's scan of the fleet's chat-surface.json files, plus
+  // the selector's standing pick. The pick is the operator's
+  // (persisted by bin/conversation-state as activeSurface);
+  // `surfacePinned` is false until they have ever set it —
+  // the distinction the decision seam's human decider reads.
+  readonly property var surfaces: status && Array.isArray(status.surfaces)
+    ? status.surfaces : []
+  readonly property string activeSurface: status && status.surface
+    && status.surface.active ? String(status.surface.active)
+    : "conversation"
+  readonly property bool surfacePinned: !!(status && status.surface
+    && status.surface.pinned)
 }

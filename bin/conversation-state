@@ -27,6 +27,15 @@
 #                  empty means the computed default (the XDG
 #                  pictures dir's Captures subfolder, resolved
 #                  by bin/conversation-capture).
+#   activeSurface  slug, NO default — the surface selector's
+#                  pick (chat contract §6a/§9, SOM-DOC-11042).
+#                  Deliberately absent from the defaults below:
+#                  the key exists in the file only when the
+#                  operator set it through the panel control,
+#                  and bin/conversation-decide reads that
+#                  presence as the human decider's standing
+#                  pick. `get` therefore shows it only once it
+#                  has been set.
 #
 # Corrupt-file discipline: a state file that does not parse is
 # reported on stderr and PRESERVED (renamed aside), never silently
@@ -112,8 +121,16 @@ case "${1:-}" in
         # when a capture runs and says so if it is not.
         jqarg=(--arg v "$value")
         ;;
+      activeSurface)
+        # A surface id slug. Whether the named surface is
+        # actually registered is discovery's question, asked
+        # at decide time — the store only keeps the pick.
+        [[ $value =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+          || { echo "conversation-state: activeSurface must be a surface id slug" >&2; exit 2; }
+        jqarg=(--arg v "$value")
+        ;;
       *)
-        echo "conversation-state: unknown key '$key' (maxTokens | historyDepth | machineContext | expanded | activeTab | captureKind | captureDir) — activeTab takes chat | capture | state | docs" >&2
+        echo "conversation-state: unknown key '$key' (maxTokens | historyDepth | machineContext | expanded | activeTab | captureKind | captureDir | activeSurface) — activeTab takes chat | capture | state | docs" >&2
         exit 2
         ;;
     esac

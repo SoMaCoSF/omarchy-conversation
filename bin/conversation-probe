@@ -11,6 +11,14 @@
 #   - settings: this panel's own state (bin/conversation-state get).
 #   - thread: the shared memory log's ask exchanges, parsed
 #     per-line tolerant (one corrupt line never blanks the tail).
+#     Each item carries its record id, its surface (§4's thread
+#     key) and its proposals (§3), annotated with their ran
+#     state from the thread's note records.
+#   - surfaces: the registered chat surfaces (§6a discovery,
+#     SOM-DOC-11042): this tree's chat-surface.json plus every
+#     sibling plugin dir's, invalid files skipped; and the
+#     selector's standing pick (activeSurface, present in the
+#     state file only when the operator set it).
 # The QML never invents state: a field this script could not read
 # stays null/empty and the panel says so.
 #
@@ -23,7 +31,7 @@ mem_file="$tessera_dir/mem.jsonl"
 here="$(dirname "$0")"
 
 if ! command -v jq >/dev/null 2>&1; then
-  printf '{"error":"jq not found on PATH","server":{"up":false},"settings":null,"thread":[]}\n'
+  printf '{"error":"jq not found on PATH","server":{"up":false},"settings":null,"thread":[],"surfaces":[],"surface":{"active":"conversation","pinned":false}}\n'
   exit 0
 fi
 
@@ -47,10 +55,73 @@ thread='[]'
 if [[ -f $mem_file ]]; then
   thread="$(tail -n 400 "$mem_file" 2>/dev/null \
     | jq -R 'fromjson? // empty' \
-    | jq -s '[.[] | select(.kind == "ask" and .body.reply != null)
-              | {ts: .ts, prompt: .body.prompt, reply: .body.reply,
-                 model: .body.model}] | .[-12:]' 2>/dev/null \
+    | jq -s '
+      (reduce .[] as $r ({}; if ($r.kind == "note")
+          and (($r.body.ranFor // null) != null)
+         then .[($r.body.ranFor + "#" + ($r.body.index | tostring))]
+              = {exit: ($r.body.exit // null),
+                 text: ($r.body.text // "")}
+         else . end)) as $ran
+      | [.[] | select(.kind == "ask" and .body.reply != null)
+         | . as $rec
+         | {id: $rec.id, ts: $rec.ts, prompt: $rec.body.prompt,
+            reply: $rec.body.reply, model: $rec.body.model,
+            surface: ($rec.body.surface // "conversation"),
+            proposals: [(($rec.body.proposals // [])
+                          | to_entries[]) as $e
+                        | ($e.value
+                           + {index: $e.key,
+                              ran: ($ran[($rec.id + "#"
+                                           + ($e.key | tostring))]
+                                    != null),
+                              runExit: ($ran[($rec.id + "#"
+                                               + ($e.key | tostring))].exit
+                                        // null),
+                              runNote: ($ran[($rec.id + "#"
+                                               + ($e.key | tostring))].text
+                                        // null)})]}]
+      | .[-12:]' 2>/dev/null \
     || echo '[]')"
+fi
+
+# Registered chat surfaces (§6a discovery): own registration
+# first, then the scan roots'. A file that does not parse or
+# lacks the identity fields is skipped, never fatal.
+plugin_root="$(cd "$here/.." && pwd)"
+surface_files=()
+[[ -f $plugin_root/chat-surface.json ]] \
+  && surface_files+=("$plugin_root/chat-surface.json")
+for base in "${CONVERSATION_PLUGINS_DIR:-}" \
+            "$(dirname "$plugin_root")" \
+            "$HOME/.config/omarchy/plugins"; do
+  [[ -n $base && -d $base ]] || continue
+  for f in "$base"/*/chat-surface.json; do
+    [[ -f $f ]] && surface_files+=("$f")
+  done
+done
+surfaces='[]'
+if (( ${#surface_files[@]} )); then
+  surface_lines=""
+  for f in "${surface_files[@]}"; do
+    entry="$(jq -c 'select(.surface and .displayName)
+                    | {surface: .surface,
+                       displayName: .displayName,
+                       modes: (.modes // []),
+                       proposalKinds: (.proposalKinds // [])}' \
+             "$f" 2>/dev/null)"
+    [[ -n $entry ]] && surface_lines+="$entry"$'\n'
+  done
+  surfaces="$(printf '%s' "$surface_lines" \
+    | jq -s 'unique_by(.surface)' 2>/dev/null || echo '[]')"
+  [[ -n $surfaces ]] || surfaces='[]'
+fi
+
+conv_dir="${CONVERSATION_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/conversation}"
+surface_state='{"active":"conversation","pinned":false}'
+if [[ -f $conv_dir/ui-state.json ]]; then
+  surface_state="$(jq -c '{active: (.activeSurface // "conversation"),
+                          pinned: has("activeSurface")}' \
+    "$conv_dir/ui-state.json" 2>/dev/null || echo "$surface_state")"
 fi
 
 mem_count=0
@@ -65,7 +136,11 @@ jq -n \
   --argjson settings "$settings" \
   --argjson thread "$thread" \
   --argjson memCount "${mem_count:-0}" \
+  --argjson surfaces "$surfaces" \
+  --argjson surfaceState "$surface_state" \
   '{server: {up: $up, port: $port, models: $models},
     settings: $settings,
     thread: $thread,
-    memCount: $memCount}'
+    memCount: $memCount,
+    surfaces: $surfaces,
+    surface: $surfaceState}'

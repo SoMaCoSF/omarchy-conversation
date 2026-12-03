@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11038 | somacomarchy.conversation | SoMaCoSF
+"""somacomarchy.conversation update check, per the fleet UPDATE
+contract (SOM-DOC-11016, ~/workspace/omarchy-plugin/UPDATE-CONTRACT.md)
+and the Panel Standard's state-from-bytes rule (SOM-DOC-11033, C4).
+
+Read-only toward the installed plugin and the repo; prints
+exactly one JSON object and exits 0 on every handled path.
+Every failure degrades into the JSON as a typed state with a
+reason — never a crash, never a false verdict. The logic lives
+in bin/updatelib.py, shared with bin/conversation-update.
+
+One component: this plugin vs SoMaCoSF/omarchy-conversation.
+Upstream is graded from bytes: the raw manifest fetch is the
+primary claim, believed only when the cloned repo's manifest
+agrees with it (a disagreement is `unknown`, both numbers
+named). Versions compare as versions; a local build ahead of
+the published one is `ahead` — a fact, never an update offer.
+The result is also persisted to the state dir
+(update-check.json) for the State tab.
+
+Usage: conversation-update-check
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import updatelib  # noqa: E402
+
+
+def main(argv):
+    print(json.dumps(updatelib.compute_check(), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

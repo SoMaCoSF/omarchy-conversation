@@ -89,6 +89,17 @@ Item {
   readonly property bool machineContext: !!(settings && settings.machineContext)
   readonly property bool expanded: !!(settings && settings.expanded)
 
+  // Tab shell + Capture tab settings (v0.2.0, SOM-DOC-11031):
+  // which tab the panel reopens on, the Capture tab's
+  // preselected kind, and its folder override ("" = the
+  // capture verb's computed default).
+  readonly property string activeTab: settings && settings.activeTab
+    ? String(settings.activeTab) : "chat"
+  readonly property string captureKind: settings && settings.captureKind
+    ? String(settings.captureKind) : "fullscreen"
+  readonly property string captureDir: settings && settings.captureDir
+    ? String(settings.captureDir) : ""
+
   // The thread: [{ts, prompt, reply, model}] from the shared
   // memory log's ask records — it persists across panel opens
   // because the log does.

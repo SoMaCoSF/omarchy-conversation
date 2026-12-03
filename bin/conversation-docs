@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11038 | somacomarchy.conversation | SoMaCoSF
+"""somacomarchy.conversation Docs seat surface (Panel Standard
+SOM-DOC-11033, DC1–DC4): the docs this panel ships, listed and
+read in-panel.
+
+The list is a whitelist of files shipped in this tree — the
+README, the BUILD record, and the named excerpts of the chat
+contract this panel implements (docs/chat-contract-excerpts.md;
+the canonical contract is SOM-DOC-11018 and governs where an
+excerpt and the original differ). The seat reads the shipped
+files themselves; there is no panel-side copy that can drift
+(DC4). Rendering is the panel's plain-text honesty (DC3): the
+text is served as-is, and its structure is carried by the
+source's own line breaks.
+
+Usage:
+  conversation-docs list        one JSON object: the docs
+  conversation-docs read <id>   one JSON object: the doc's text
+"""
+
+import json
+import os
+import sys
+
+DOCS = [
+    ("readme", "README — what this panel is and how to open it",
+     "README.md"),
+    ("build", "BUILD — the build record, every version's section",
+     "BUILD.md"),
+    ("chat-contract",
+     "The chat contract — the sections this panel implements "
+     "(named excerpts, SOM-DOC-11018)",
+     os.path.join("docs", "chat-contract-excerpts.md")),
+]
+
+
+def plugin_dir():
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def entries():
+    out = []
+    for doc_id, title, rel in DOCS:
+        path = os.path.join(plugin_dir(), rel)
+        size = None
+        if os.path.isfile(path):
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                size = None
+        out.append({"id": doc_id, "title": title, "bytes": size,
+                    "present": size is not None})
+    return out
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "list":
+        print(json.dumps({"docs": entries()}, indent=2))
+        return 0
+    if len(argv) >= 3 and argv[1] == "read":
+        for doc_id, title, rel in DOCS:
+            if doc_id == argv[2]:
+                path = os.path.join(plugin_dir(), rel)
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        text = fh.read()
+                except OSError as exc:
+                    print(json.dumps({"id": doc_id, "title": title,
+                                      "error": "could not read the "
+                                      "shipped file: %s" % exc}))
+                    return 2
+                print(json.dumps({"id": doc_id, "title": title,
+                                  "text": text}))
+                return 0
+        print(json.dumps({"error": "no doc with id %r (list first)"
+                          % argv[2]}))
+        return 2
+    print("usage: conversation-docs list | read <id>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

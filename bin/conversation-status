@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11038 | somacomarchy.conversation | SoMaCoSF
+"""somacomarchy.conversation State tab surface: one JSON object
+carrying the panel's own current truth for the State tab
+(Panel Standard SOM-DOC-11033, clauses ST1/ST3/ST4/ST5; the
+serve health, ST2, comes from bin/conversation-probe, which
+the panel already renders — not re-measured here).
+
+  identity   this plugin's id, installed version (its own
+             manifest), and the repo its update state is
+             graded against.
+  update     the last persisted update check
+             (update-check.json, written by
+             bin/conversation-update-check), or null — the tab
+             then says no check has run and offers the Check
+             control. Never re-checked from here: a render
+             does not grade.
+  footprint  the panel's state dir, its total size, and its
+             named contents with sizes — where this panel
+             keeps things, answered in the panel.
+  records    the shared thread's record count (the tessera
+             state dir's mem.jsonl, counted per-line tolerant)
+             and the imbuuid-mem store's counts through its
+             own mem-stats verb when the mem plugin is present
+             (records / live / per-kind), with the absence
+             stated when it is not — never a scanned guess.
+  verdicts   the last verdict lines from verdicts.jsonl
+             (written by bin/conversation-update), newest
+             first; an empty list is the panel saying it has
+             produced none yet.
+
+Read-only. Exit 0 on every handled path; a piece that could
+not be read is a null or a stated absence in the JSON.
+
+Usage: conversation-status
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import updatelib as lib  # noqa: E402
+
+_MEM_ENV = {"mem-stats": "IMBUUID_MEM_STATS"}
+
+
+def tessera_dir():
+    return os.environ.get(
+        "TESSERA_STATE_DIR",
+        os.path.join(os.environ.get(
+            "XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
+            "omarchy", "tessera"))
+
+
+def dir_bytes(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total
+
+
+def footprint():
+    base = lib.state_dir()
+    contents = []
+    total = 0
+    if os.path.isdir(base):
+        for name in sorted(os.listdir(base)):
+            path = os.path.join(base, name)
+            if os.path.isdir(path):
+                size = dir_bytes(path)
+                contents.append({"name": name + "/", "bytes": size,
+                                 "kind": "dir"})
+            elif os.path.isfile(path):
+                try:
+                    size = os.path.getsize(path)
+                except OSError:
+                    size = 0
+                contents.append({"name": name, "bytes": size,
+                                 "kind": "file"})
+            total += size
+    return {"stateDir": base, "bytes": total, "contents": contents}
+
+
+def thread_records():
+    path = os.path.join(tessera_dir(), "mem.jsonl")
+    count = 0
+    present = os.path.isfile(path)
+    if present:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                count = sum(1 for line in fh if line.strip())
+        except OSError:
+            present = False
+    return {"file": path, "present": present, "count": count}
+
+
+def _mem_verb(name):
+    """Locate an imbuuid-mem verb: explicit env path, then the
+    sibling plugin tree, then PATH — the discovery order
+    conversation-capture uses. The sibling is named by plugin
+    id: on device the plugins sit side by side under the
+    shell's plugins dir."""
+    env = os.environ.get(_MEM_ENV.get(name, ""))
+    if env:
+        return env if os.path.isfile(env) else None
+    here = os.path.dirname(os.path.abspath(__file__))
+    sibling = os.path.normpath(os.path.join(
+        here, "..", "..", "somacomarchy.imbuuid-mem", "bin", name))
+    if os.path.isfile(sibling):
+        return sibling
+    return shutil.which(name)
+
+
+def mem_records():
+    verb = _mem_verb("mem-stats")
+    if not verb:
+        return {"present": False,
+                "note": "imbuuid-mem not present — store counts "
+                        "unavailable; the thread count is this "
+                        "panel's own shared log"}
+    try:
+        out = subprocess.run([verb], capture_output=True, text=True,
+                             timeout=20)
+        data = json.loads(out.stdout) if out.returncode == 0 \
+            else None
+    except Exception:
+        data = None
+    if not isinstance(data, dict):
+        return {"present": False,
+                "note": "imbuuid-mem answered nothing readable — "
+                        "store counts unavailable"}
+    kinds = [{"name": k.get("name"), "count": k.get("count")}
+             for k in data.get("kinds", [])]
+    return {"present": True, "db": data.get("db"),
+            "records": data.get("records"), "live": data.get("live"),
+            "superseded": data.get("superseded"), "kinds": kinds}
+
+
+def verdicts(limit=5):
+    path = os.path.join(lib.state_dir(), "verdicts.jsonl")
+    found = []
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(entry, dict) and entry.get("line"):
+                        found.append({"ts": entry.get("ts"),
+                                      "line": entry["line"]})
+        except OSError:
+            pass
+    return found[-limit:][::-1]
+
+
+def main(argv):
+    manifest = lib.manifest_of(lib.plugin_dir()) or {}
+    out = {
+        "identity": {
+            "id": lib.PLUGIN_ID,
+            "version": manifest.get("version"),
+            "repo": lib.repo_url(),
+            "branch": lib.BRANCH,
+        },
+        "update": lib.read_json_file(os.path.join(
+            lib.state_dir(), "update-check.json")),
+        "footprint": footprint(),
+        "records": {"thread": thread_records(),
+                    "mem": mem_records()},
+        "verdicts": verdicts(),
+    }
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

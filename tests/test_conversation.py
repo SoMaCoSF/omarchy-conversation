@@ -347,7 +347,10 @@ class ScriptCase(unittest.TestCase):
         out = self.run_script("conversation-state", "get")
         self.assertEqual(json.loads(out.stdout),
                          {"maxTokens": 8192, "historyDepth": 8,
-                          "machineContext": False, "expanded": False})
+                          "machineContext": False, "expanded": False,
+                          "activeTab": "chat",
+                          "captureKind": "fullscreen",
+                          "captureDir": ""})
         self.run_script("conversation-state", "set", "maxTokens", "4096")
         self.run_script("conversation-state", "set", "machineContext", "true")
         got = json.loads(self.run_script("conversation-state", "get").stdout)
@@ -464,6 +467,371 @@ class TestMemContextIntegration(TestEndToEnd):
         context = events[0]["context"]
         self.assertFalse(context["injected"])
         self.assertEqual(context["reason"], "imbuuid-mem not present")
+
+
+class TestManifestDoors(unittest.TestCase):
+    """v0.1.1 (SOM-DOC-11028): the two normal doors. The manifest
+    facts are asserted here; the QML behavior they declare is
+    pinned by TestBarWidgetStateMapping and TestIpcTarget below.
+    QML rendering itself stays UNVERIFIED (BUILD.md)."""
+
+    def manifest(self):
+        with open(os.path.join(PLUGIN, "manifest.json"),
+                  encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_version_kinds_and_entry_points(self):
+        m = self.manifest()
+        self.assertEqual(m["id"], "somacomarchy.conversation")
+        self.assertEqual(m["version"], "0.3.0")
+        self.assertEqual(m["kinds"], ["service", "bar-widget", "panel"])
+        self.assertEqual(m["entryPoints"]["barWidget"], "BarWidget.qml")
+        self.assertEqual(m["entryPoints"]["panel"], "Panel.qml")
+        self.assertEqual(m["entryPoints"]["service"], "Service.qml")
+        self.assertTrue(m["keepLoaded"])
+
+    def test_bar_widget_block(self):
+        bw = self.manifest()["barWidget"]
+        self.assertIn("chat", bw["aliases"])
+        self.assertEqual(bw["displayName"], "Conversation")
+        self.assertEqual(bw["defaultSection"], "right")
+        self.assertFalse(bw["allowMultiple"])
+        self.assertEqual(bw["defaults"]["refreshIntervalSec"], 15)
+        schema = {s["key"]: s for s in bw["schema"]}
+        entry = schema["refreshIntervalSec"]
+        self.assertEqual(entry["type"], "integer")
+        self.assertEqual(entry["defaultValue"], 15)
+        self.assertLess(entry["min"], entry["max"])
+        self.assertTrue(os.path.exists(
+            os.path.join(PLUGIN, "BarWidget.qml")))
+
+
+class FakeProbeServer(FakeTessera):
+    """FakeTessera plus the /health route the probe checks."""
+
+    def do_GET(self):
+        if self.path == "/health":
+            self._send_json({"status": "ok"})
+        else:
+            super().do_GET()
+
+
+class TestBarWidgetStateMapping(ScriptCase):
+    """The widget's state mapping, tested at the seams the VM
+    can reach: the probe fixtures it reads (server up, server
+    down) and the mapping branches in BarWidget.qml itself. The
+    widget maps probe.state exactly as Probe.qml computes it:
+    server.up -> "serving", otherwise "down", "unknown" until
+    the first probe lands."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0),
+                                          FakeProbeServer)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever,
+                         daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        super().tearDown()
+
+    def probe_with_port(self, port):
+        # The real serve guard writes the port with echo (newline
+        # included); the probe's `read` depends on it — a bare
+        # write reads as failure and the probe falls back to 8080.
+        with open(os.path.join(self.tess_dir, "port"), "w") as fh:
+            fh.write(str(port) + "\n")
+        out = self.run_script("conversation-probe")
+        return json.loads(out.stdout)
+
+    def test_probe_fixture_up(self):
+        status = self.probe_with_port(self.port)
+        self.assertTrue(status["server"]["up"])
+        self.assertEqual(status["server"]["models"], ["fake-model-1"])
+
+    def test_probe_fixture_down(self):
+        status = self.probe_with_port(1)  # nothing serves on port 1
+        self.assertFalse(status["server"]["up"])
+
+    def test_widget_mapping_branches(self):
+        with open(os.path.join(PLUGIN, "BarWidget.qml"),
+                  encoding="utf-8") as fh:
+            qml = fh.read()
+        self.assertIn('moduleName: "somacomarchy.conversation"', qml)
+        # serving -> the loaded model's id, falling back to "chat"
+        self.assertIn('probe.state === "serving"', qml)
+        self.assertIn("probe.modelLabel", qml)
+        # unknown -> "chat …"; down -> plain "chat"
+        self.assertIn('"chat …"', qml)
+        # gold only while serving (estate rule)
+        self.assertIn('root.serving ? "●" : "○"', qml)
+        # left click summons via the shell toggle verb; right
+        # click re-probes
+        self.assertIn('"omarchy-shell", "shell", "toggle"', qml)
+        self.assertIn('"somacomarchy.conversation", "{}"', qml)
+        self.assertIn("Qt.RightButton", qml)
+        self.assertIn("probe.refresh()", qml)
+
+
+class TestIpcTarget(unittest.TestCase):
+    """The panel's own IPC target, registered by the service
+    (SOM-DOC-11028): target is the plugin id, and each function
+    delegates to the shell's own verbs for this plugin — the
+    same path the bar widget's click takes."""
+
+    def service_qml(self):
+        with open(os.path.join(PLUGIN, "Service.qml"),
+                  encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_target_is_the_plugin_id(self):
+        qml = self.service_qml()
+        self.assertIn("IpcHandler", qml)
+        self.assertIn('target: "somacomarchy.conversation"', qml)
+
+    def test_functions_delegate_to_shell_verbs(self):
+        qml = self.service_qml()
+        for fn in ("open", "close", "toggle", "show", "hide"):
+            self.assertIn("function %s()" % fn, qml)
+        self.assertIn('"shell", "summon"', qml)
+        self.assertIn('"shell", "hide"', qml)
+        self.assertIn('"shell", "toggle"', qml)
+        self.assertIn('"somacomarchy.conversation", "{}"', qml)
+
+
+def make_png(width, height):
+    """A real minimal PNG with the given IHDR dimensions."""
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        raw = tag + data
+        return struct.pack(">I", len(data)) + raw + struct.pack(
+            ">I", zlib.crc32(raw) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    rows = b""
+    for _ in range(height):
+        rows += b"\x00" + b"\x00\x00\x00" * width
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b""))
+
+
+class TestCapture(unittest.TestCase):
+    """v0.2.0 (SOM-DOC-11031): the Capture tab's verb,
+    bin/conversation-capture, against fake tools on PATH and a
+    fake HOME. The omasnap route is faked at the seam the real
+    stack exposes (an `omarchy` command that saves into
+    $OMASNAP_SCREENSHOT_DIR); the grim fallback likewise. The
+    imbuuid-mem integration runs against the real sibling mem
+    plugin with an isolated state dir, as in
+    TestMemContextIntegration."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = self.tmp.name
+        self.conv_dir = os.path.join(root, "conversation")
+        self.captures = os.path.join(root, "captures")
+        self.mem_dir = os.path.join(root, "imbuuid-mem-state")
+        self.fakebin = os.path.join(root, "fakebin")
+        for path in (self.conv_dir, self.captures, self.mem_dir,
+                     self.fakebin):
+            os.makedirs(path)
+        self.png_path = os.path.join(root, "fixture.png")
+        with open(self.png_path, "wb") as fh:
+            fh.write(make_png(7, 5))
+        mem_bin = os.path.normpath(os.path.join(
+            PLUGIN, "..", "imbuuid-mem", "bin"))
+        self.base_env = dict(
+            os.environ,
+            CONVERSATION_STATE_DIR=self.conv_dir,
+            CONVERSATION_CAPTURE_DIR=self.captures,
+            IMBUUID_MEM_STATE_DIR=self.mem_dir,
+            IMBUUID_MEM_ADD=os.path.join(mem_bin, "mem-add"),
+            IMBUUID_MEM_KIND=os.path.join(mem_bin, "mem-kind"),
+            IMBUUID_MEM_TAIL=os.path.join(mem_bin, "mem-tail"),
+            FAKE_PNG=self.png_path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_tool(self, name, body):
+        path = os.path.join(self.fakebin, name)
+        with open(path, "w") as fh:
+            fh.write(body)
+        os.chmod(path, 0o755)
+
+    def install_omasnap_route(self):
+        # Presence is all the discovery checks for omasnap; the
+        # omarchy command does the saving, as the real wrapper
+        # does via OMASNAP_SCREENSHOT_DIR.
+        self.write_tool("omasnap", "#!/bin/sh\nexit 0\n")
+        self.write_tool("omarchy", """#!/usr/bin/env python3
+import os, shutil, sys
+dest = os.path.join(os.environ["OMASNAP_SCREENSHOT_DIR"],
+                    "omasnap raw name.png")
+shutil.copyfile(os.environ["FAKE_PNG"], dest)
+""")
+
+    def install_grim_route(self):
+        self.write_tool("grim", """#!/usr/bin/env python3
+import os, shutil, sys
+shutil.copyfile(os.environ["FAKE_PNG"], sys.argv[-1])
+""")
+
+    def run_capture(self, *args, env_extra=None, path=None):
+        env = dict(self.base_env)
+        env["PATH"] = path if path is not None else (
+            self.fakebin + os.pathsep + os.environ["PATH"])
+        if env_extra:
+            env.update(env_extra)
+        out = subprocess.run(
+            [sys.executable, os.path.join(BIN, "conversation-capture"),
+             *args], capture_output=True, text=True, env=env)
+        return out
+
+    def mem_records(self, kind="capture"):
+        mem_bin = os.path.normpath(os.path.join(
+            PLUGIN, "..", "imbuuid-mem", "bin"))
+        loader = importlib.machinery.SourceFileLoader(
+            "memlib_capture", os.path.join(mem_bin, "memlib.py"))
+        spec = importlib.util.spec_from_loader("memlib_capture", loader)
+        memlib = importlib.util.module_from_spec(spec)
+        loader.exec_module(memlib)
+        # memlib resolves its state dir from the environment at
+        # call time; the capture subprocess got IMBUUID_MEM_STATE_DIR
+        # through base_env, so this reader must be pointed at the
+        # same dir explicitly.
+        with mock.patch.dict(os.environ,
+                             {"IMBUUID_MEM_STATE_DIR": self.mem_dir}):
+            conn = memlib.open_db()
+            try:
+                return memlib.tail(conn, n=50, kind=kind)
+            finally:
+                conn.close()
+
+    def test_capture_writes_file_and_record(self):
+        self.install_omasnap_route()
+        out = self.run_capture("capture", "fullscreen")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        result = json.loads(out.stdout)
+        self.assertTrue(result["ok"])
+        entry = result["capture"]
+        self.assertEqual(result["route"], "omasnap")
+        self.assertTrue(os.path.isfile(entry["path"]))
+        self.assertEqual(os.path.dirname(entry["path"]), self.captures)
+        self.assertTrue(entry["name"].startswith("capture-"))
+        self.assertTrue(entry["name"].endswith("-fullscreen.png"))
+        self.assertEqual((entry["width"], entry["height"]), (7, 5))
+        self.assertIsNotNone(entry["recordId"])
+        records = self.mem_records()
+        self.assertEqual(len(records), 1)
+        body = records[0]["body"]
+        self.assertEqual(body["surface"], "conversation")
+        self.assertEqual(body["file"], entry["path"])
+        self.assertEqual(body["captureKind"], "fullscreen")
+        self.assertEqual((body["width"], body["height"]), (7, 5))
+
+    def test_capture_kind_registered_through_mem_kind(self):
+        self.install_omasnap_route()
+        self.run_capture("capture", "fullscreen")
+        mem_bin = os.path.normpath(os.path.join(
+            PLUGIN, "..", "imbuuid-mem", "bin"))
+        env = dict(self.base_env)
+        out = subprocess.run(
+            [sys.executable, os.path.join(mem_bin, "mem-kind"), "list"],
+            capture_output=True, text=True, env=env)
+        kinds = [k["name"] for k in json.loads(out.stdout)["kinds"]]
+        self.assertIn("capture", kinds)
+
+    def test_capture_without_mem_still_lands(self):
+        self.install_omasnap_route()
+        out = self.run_capture(
+            "capture", "fullscreen",
+            env_extra={"IMBUUID_MEM_ADD": "/nonexistent/mem-add",
+                       "IMBUUID_MEM_KIND": "/nonexistent/mem-kind",
+                       "IMBUUID_MEM_TAIL": "/nonexistent/mem-tail"})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        result = json.loads(out.stdout)
+        self.assertTrue(result["ok"])
+        self.assertIsNone(result["capture"]["recordId"])
+        self.assertIn("imbuuid-mem not present", result["recordNote"])
+        self.assertTrue(os.path.isfile(result["capture"]["path"]))
+
+    def test_degradation_is_a_named_line(self):
+        empty = os.path.join(self.tmp.name, "emptybin")
+        os.makedirs(empty)
+        out = self.run_capture("status", path=empty)
+        status = json.loads(out.stdout)
+        self.assertIsNone(status["tool"]["route"])
+        self.assertIn("grim", status["tool"]["degraded"])
+        out = self.run_capture("capture", "fullscreen", path=empty)
+        self.assertEqual(out.returncode, 1)
+        result = json.loads(out.stdout)
+        self.assertFalse(result["ok"])
+        self.assertIn("no capture tool", result["reason"])
+        self.assertEqual(os.listdir(self.captures), [])
+
+    def test_grim_fallback_and_its_kind_limit(self):
+        self.install_grim_route()
+        out = self.run_capture("capture", "fullscreen")
+        result = json.loads(out.stdout)
+        self.assertTrue(result["ok"], out.stdout + out.stderr)
+        self.assertEqual(result["route"], "grim")
+        out = self.run_capture("capture", "windows")
+        self.assertEqual(out.returncode, 1)
+        result = json.loads(out.stdout)
+        self.assertFalse(result["ok"])
+        self.assertIn("cannot take a windows capture",
+                      result["reason"])
+
+    def test_list_is_newest_first_with_records_linked(self):
+        self.install_omasnap_route()
+        first = json.loads(self.run_capture(
+            "capture", "fullscreen").stdout)["capture"]
+        second = json.loads(self.run_capture(
+            "capture", "fullscreen").stdout)["capture"]
+        self.assertNotEqual(first["name"], second["name"])
+        os.utime(first["path"], (1000000000, 1000000000))
+        os.utime(second["path"], (1000000100, 1000000100))
+        out = self.run_capture("list")
+        listing = json.loads(out.stdout)["captures"]
+        self.assertEqual([c["name"] for c in listing],
+                         [second["name"], first["name"]])
+        self.assertTrue(all(c["recordId"] for c in listing))
+
+    def test_tab_and_capture_settings_roundtrip(self):
+        env = dict(self.base_env)
+
+        def state(*args):
+            return subprocess.run(
+                ["bash", os.path.join(BIN, "conversation-state"), *args],
+                capture_output=True, text=True, env=env)
+
+        self.assertEqual(state("set", "activeTab", "capture").returncode, 0)
+        self.assertEqual(state("set", "captureKind", "region").returncode, 0)
+        self.assertEqual(state("set", "captureDir", "/tmp/x").returncode, 0)
+        got = json.loads(state("get").stdout)
+        self.assertEqual(got["activeTab"], "capture")
+        self.assertEqual(got["captureKind"], "region")
+        self.assertEqual(got["captureDir"], "/tmp/x")
+        self.assertEqual(state("set", "activeTab", "bogus").returncode, 2)
+        self.assertEqual(state("set", "captureKind", "bogus").returncode, 2)
+
+    def test_panel_declares_the_tab_shell(self):
+        with open(os.path.join(PLUGIN, "Panel.qml"),
+                  encoding="utf-8") as fh:
+            qml = fh.read()
+        # the two tabs, the persistence, the capture verb wiring,
+        # and the vision honesty line on the tab's face
+        self.assertIn('root.selectTab("chat")', qml)
+        self.assertIn('root.selectTab("capture")', qml)
+        self.assertIn('"activeTab"', qml)
+        self.assertIn('capturePath: pluginDir + "bin/conversation-capture"',
+                      qml)
+        self.assertIn("text-only and cannot see them", qml)
 
 
 if __name__ == "__main__":

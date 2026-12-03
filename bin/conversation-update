@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11038 | somacomarchy.conversation | SoMaCoSF
+"""somacomarchy.conversation update apply: the Update button
+does ALL of it, end to end (the fleet UPDATE contract,
+SOM-DOC-11016 §3; the fleet pattern per the manager,
+SOM-DOC-11027). Named steps:
+
+  check     re-run the typed check. Only `available` proceeds:
+            `current` is "already current", `ahead` is refused
+            (an installed build newer than the repo is never
+            overwritten — the RYD rule), `unknown` is refused
+            with its reason.
+  fetch     refresh the clone of this plugin's OWN repo in the
+            state dir; verify the clone's manifest id is this
+            plugin and its version is the version the check
+            graded (a disagreement stops the apply).
+  snapshot  copy the installed plugin to the state dir's
+            backups/<timestamp>/ — NEVER inside
+            ~/.config/omarchy/plugins, where a backup is a
+            second manifest with the same id and breaks
+            `omarchy plugin add` (device receipt, 2026-12-02).
+  install   replace the installed copy with the clone's root
+            (the clone root IS the plugin; .git excluded).
+  enable    `omarchy-shell shell rescanPlugins`, then
+            `omarchy plugin enable <id>` — the sequence
+            `omarchy plugin add` itself runs after placing
+            files. Loading the new QML takes a shell restart;
+            the verdict names it (the manager's shape).
+
+Progress lines on stdout, then exactly one final verdict line.
+Every verdict — landed, already current, or refused — is also
+appended to the state dir's verdicts.jsonl, which the State
+tab shows (ST5). Exit 0 on every handled path. A pidfile
+refuses a concurrent run.
+
+Usage: conversation-update
+"""
+
+import datetime
+import json
+import os
+import shutil
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import updatelib as lib  # noqa: E402
+
+PID = lib.PLUGIN_ID
+
+
+def append_verdict(line):
+    try:
+        os.makedirs(lib.state_dir(), exist_ok=True)
+        entry = {"ts": datetime.datetime.now(
+            datetime.timezone.utc).astimezone().isoformat(),
+            "line": line}
+        with open(os.path.join(lib.state_dir(), "verdicts.jsonl"),
+                  "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\n")
+    except Exception:
+        pass  # the printed verdict stands; the log is best-effort
+
+
+def main(argv):
+    lines = []
+
+    def say(text):
+        lines.append("conversation-update: " + text)
+
+    def finish(verdict):
+        for line in lines:
+            print(line)
+        print(verdict)
+        append_verdict(verdict)
+        return 0
+
+    def fail(step, reason):
+        return finish("verdict: failed at step %s: %s" % (step, reason))
+
+    os.makedirs(lib.state_dir(), exist_ok=True)
+    pid_file = os.path.join(lib.state_dir(), "update.pid")
+    if os.path.exists(pid_file):
+        try:
+            old_pid = int(open(pid_file).read().strip() or 0)
+        except Exception:
+            old_pid = 0
+        if old_pid:
+            try:
+                os.kill(old_pid, 0)
+                return fail("start", "a conversation update is "
+                            "already running (pid %d)" % old_pid)
+            except OSError:
+                pass
+    with open(pid_file, "w", encoding="utf-8") as fh:
+        fh.write(str(os.getpid()))
+
+    try:
+        check = lib.compute_check()
+        state = check["state"]
+        component = check["components"][0]
+        cur = component["current"]["version"]
+        up = component["upstream"]["version"]
+        if state == "current":
+            return finish("verdict: already current (%s)" % cur)
+        if state == "ahead":
+            return fail("check",
+                        "installed %s is ahead of the published %s "
+                        "— refusing to overwrite a newer local build"
+                        % (cur, up))
+        if state != "available":
+            return fail("check", component["reason"]
+                        or "the update state could not be graded")
+
+        target = os.path.join(lib.plugins_dir(), PID)
+        if not os.path.isdir(target):
+            return fail("check",
+                        "no installed copy at %s — install first: "
+                        "omarchy plugin add %s --enable"
+                        % (target, lib.repo_url()))
+        occupant = lib.manifest_of(target)
+        if occupant is None:
+            return fail("check",
+                        "%s exists but its manifest.json cannot be "
+                        "read — refusing to replace an unknown "
+                        "occupant" % target)
+        if occupant.get("id") != PID:
+            return fail("check",
+                        "%s is occupied by a different plugin (%s) "
+                        "— refusing to replace it"
+                        % (target, occupant.get("id")))
+        from_version = occupant.get("version")
+
+        ok, action, err = lib.clone_or_pull(lib.repo_url(),
+                                            lib.clone_dir())
+        if not ok:
+            return fail("fetch", "could not %s %s: %s"
+                        % (action, lib.repo_url(), err))
+        say("fetch: %s %s" % (action, lib.repo_url()))
+        clone_manifest = lib.manifest_of(lib.clone_dir())
+        if clone_manifest is None:
+            return fail("fetch", "the cloned repo has no readable "
+                        "manifest.json")
+        if clone_manifest.get("id") != PID:
+            return fail("fetch",
+                        "the cloned repo's manifest id is %r, not "
+                        "%r — refusing to install a mismatched plugin"
+                        % (clone_manifest.get("id"), PID))
+        if not lib.versions_agree(up, clone_manifest.get("version")):
+            return fail("fetch",
+                        "the check graded %s but the clone's "
+                        "manifest reads %s — refusing to install on "
+                        "a disagreement"
+                        % (up, clone_manifest.get("version")))
+        to_version = clone_manifest.get("version")
+
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        backup = os.path.join(lib.state_dir(), "backups", stamp)
+        try:
+            os.makedirs(os.path.dirname(backup), exist_ok=True)
+            shutil.copytree(target, backup)
+        except Exception as exc:
+            return fail("snapshot", "could not copy the installed "
+                        "plugin to %s (%s) — not installing"
+                        % (backup, exc))
+        say("snapshot: pre-update copy at %s" % backup)
+
+        try:
+            shutil.rmtree(target)
+            shutil.copytree(lib.clone_dir(), target,
+                            ignore=shutil.ignore_patterns(".git"))
+        except Exception as exc:
+            return fail("install", "could not copy the clone to "
+                        "%s (%s)" % (target, exc))
+        say("install: %s (repo clone) -> %s" % (PID, target))
+
+        rc, out = lib.run_cmd(["omarchy-shell", "shell",
+                               "rescanPlugins"])
+        if rc != 0:
+            return fail("enable", "omarchy-shell shell "
+                        "rescanPlugins failed (exit %s): %s"
+                        % (rc, lib._tail(out)))
+        rc, out = lib.run_cmd(["omarchy", "plugin", "enable", PID])
+        if rc != 0:
+            return fail("enable", "omarchy plugin enable %s "
+                        "failed (exit %s): %s"
+                        % (PID, rc, lib._tail(out)))
+        say("enable: rescanPlugins + plugin enable")
+
+        return finish("verdict: updated plugin %s -> %s — restart "
+                      "the shell to load it" % (from_version,
+                                                to_version))
+    finally:
+        try:
+            os.remove(pid_file)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

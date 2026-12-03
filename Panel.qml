@@ -34,6 +34,26 @@ import qs.Commons
 // This panel starts nothing: the server lifecycle belongs to the
 // Tessera panel. When the server is down this panel says so and
 // names the route to start it; it never fails silently.
+//
+// Tabs (v0.2.0, SOM-DOC-11031): the panel is a capability seat
+// in the Imbue grammar — tabs carry capabilities, each tab
+// declaring its own controls, its own records and its own
+// state (see BUILD.md for the tab contract). Chat is the first
+// tab; Capture is the second: screen captures through the
+// stack's own Omasnap route into a captures folder, one
+// imbuuid-mem record per capture. The loaded model is
+// text-only — a capture is the human's artifact, never
+// something the panel pretends the model can see.
+//
+// State and Docs (v0.3.0, SOM-DOC-11038; Panel Standard
+// SOM-DOC-11033): the State tab renders this panel's own
+// truth from its own verbs (bin/conversation-status; serve
+// health from the probe) and hosts the Updates group — the
+// in-panel Update button of the fleet update contract
+// (SOM-DOC-11016): Check grades the build, Update lands it,
+// one verdict line. The Docs tab reads the files this tree
+// ships (bin/conversation-docs) — plain text, honestly: the
+// source's own line breaks carry the structure.
 Item {
   id: root
 
@@ -53,6 +73,11 @@ Item {
   }
   readonly property string askPath: pluginDir + "bin/conversation-ask"
   readonly property string statePath: pluginDir + "bin/conversation-state"
+  readonly property string capturePath: pluginDir + "bin/conversation-capture"
+  readonly property string statusPath: pluginDir + "bin/conversation-status"
+  readonly property string updateCheckPath: pluginDir + "bin/conversation-update-check"
+  readonly property string updatePath: pluginDir + "bin/conversation-update"
+  readonly property string docsPath: pluginDir + "bin/conversation-docs"
 
   // Working copies of the panel settings, loaded once from the
   // probe (which reads bin/conversation-state) and persisted on
@@ -63,6 +88,92 @@ Item {
   property int historyDepth: 8
   property bool machineContext: false
   property bool expanded: false
+
+  // Tab shell state (v0.2.0): the active tab and the Capture
+  // tab's working state. Both persist through the same state
+  // verb as every other setting — the panel remembers how it
+  // was left.
+  property string activeTab: "chat"
+  property string captureKindSel: "fullscreen"
+  property var captureStatus: null
+  property bool captureBusy: false
+  property string captureNotice: ""
+  property string captureDirField: ""
+  property bool captureDirFieldLoaded: false
+
+  readonly property var captureKinds: ["fullscreen", "region",
+    "windows", "smart", "scroll"]
+  readonly property var captureList: captureStatus
+    && Array.isArray(captureStatus.captures)
+    ? captureStatus.captures : []
+  readonly property var captureTool: captureStatus
+    && captureStatus.tool ? captureStatus.tool : null
+
+  // State tab working state (v0.3.0): the status verb's JSON,
+  // the last update check (the contract's typed object, from
+  // the check verb or the copy the status verb read back), the
+  // apply verdict line, and the Docs seat's list + open doc.
+  property var stateStatus: null
+  property var updateCheck: null
+  property bool updateBusy: false
+  property string updateVerdict: ""
+  property var docsList: []
+  property string docsCurrent: ""
+  property string docsText: ""
+
+  readonly property var stIdentity: stateStatus
+    && stateStatus.identity ? stateStatus.identity : null
+  readonly property var stFootprint: stateStatus
+    && stateStatus.footprint ? stateStatus.footprint : null
+  readonly property var stContents: stFootprint
+    && Array.isArray(stFootprint.contents)
+    ? stFootprint.contents : []
+  readonly property var stRecords: stateStatus
+    && stateStatus.records ? stateStatus.records : null
+  readonly property var stThread: stRecords && stRecords.thread
+    ? stRecords.thread : null
+  readonly property var stMem: stRecords && stRecords.mem
+    ? stRecords.mem : null
+  readonly property var stKinds: stMem && Array.isArray(stMem.kinds)
+    ? stMem.kinds : []
+  readonly property var stVerdicts: stateStatus
+    && Array.isArray(stateStatus.verdicts)
+    ? stateStatus.verdicts : []
+
+  // The update contract's state, from the freshest check this
+  // panel holds. "" until a check has run or been read back.
+  function updateState() {
+    return root.updateCheck
+      ? String(root.updateCheck.state || "unknown") : ""
+  }
+
+  function updateComponent() {
+    if (root.updateCheck && Array.isArray(root.updateCheck.components)
+        && root.updateCheck.components.length > 0)
+      return root.updateCheck.components[0]
+    return null
+  }
+
+  // The contract's gloss-first readout (SOM-DOC-11016 §4), one
+  // line for the component this panel carries.
+  function updateGloss() {
+    var comp = root.updateComponent()
+    if (!comp) return "Not checked yet — Check grades this build "
+      + "against the published repo."
+    var cur = comp.current && comp.current.version
+      ? String(comp.current.version) : "?"
+    var up = comp.upstream && comp.upstream.version
+      ? String(comp.upstream.version) : null
+    switch (root.updateState()) {
+      case "current": return "Up to date (" + cur + ")"
+      case "available": return "Update available: " + cur
+        + " → " + (up || "?")
+      case "ahead": return "This build (" + cur + ") is ahead of "
+        + "the published " + (up || "?") + " — nothing to install"
+      default: return "Could not check — "
+        + String(comp.reason || "no reason was given")
+    }
+  }
 
   // The in-flight ask: the question lands in the thread the moment
   // it is asked, with a live slot the streamed reply fills — never
@@ -91,6 +202,7 @@ Item {
   function open(payloadJson) {
     window.visible = true
     probe.refresh()
+    refreshCaptureStatus()
   }
 
   // Host-initiated close (`shell hide`): flip visibility without
@@ -116,6 +228,172 @@ Item {
     historyDepth = probe.historyDepth
     machineContext = probe.machineContext
     expanded = probe.expanded
+    activeTab = probe.activeTab
+    captureKindSel = probe.captureKind
+    if (!captureDirFieldLoaded) {
+      captureDirFieldLoaded = true
+      captureDirField = probe.captureDir
+    }
+    // A panel left on the State or Docs tab reopens on it:
+    // load that tab's surface once the settings land.
+    if (activeTab === "state") root.refreshState()
+    if (activeTab === "docs" && root.docsList.length === 0)
+      root.loadDocs()
+  }
+
+  function selectTab(name) {
+    if (root.activeTab === name) return
+    root.activeTab = name
+    root.saveSetting("activeTab", name)
+    if (name === "capture") root.refreshCaptureStatus()
+    if (name === "state") root.refreshState()
+    if (name === "docs" && root.docsList.length === 0) root.loadDocs()
+  }
+
+  function refreshState() {
+    if (!statusProcess.running) statusProcess.running = true
+  }
+
+  function onStateStatus(output) {
+    var parsed = null
+    try {
+      parsed = JSON.parse(String(output || ""))
+    } catch (e) {
+      parsed = null
+    }
+    if (!parsed || typeof parsed !== "object") return
+    root.stateStatus = parsed
+    // Adopt the persisted check until a fresher one runs, so
+    // the identity block can state the update standing.
+    if (!root.updateCheck && parsed.update)
+      root.updateCheck = parsed.update
+  }
+
+  function runUpdateCheck() {
+    if (!updateCheckProcess.running) updateCheckProcess.running = true
+  }
+
+  function onUpdateCheck(output) {
+    var parsed = null
+    try {
+      parsed = JSON.parse(String(output || ""))
+    } catch (e) {
+      parsed = null
+    }
+    if (parsed && typeof parsed === "object")
+      root.updateCheck = parsed
+    root.refreshState()
+  }
+
+  function runUpdate() {
+    // The contract's gate, enforced in the panel as well as
+    // the verb: Update acts only on `available`.
+    if (updateProcess.running
+        || root.updateState() !== "available") return
+    root.updateBusy = true
+    root.updateVerdict = ""
+    updateProcess.running = true
+  }
+
+  function onUpdateDone(output) {
+    root.updateBusy = false
+    var lines = String(output || "").split("\n")
+    for (var i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].indexOf("verdict:") === 0) {
+        root.updateVerdict = lines[i]
+        break
+      }
+    }
+    if (root.updateVerdict === "")
+      root.updateVerdict = "the update verb returned no verdict"
+    // The standing changed (or was refused): re-grade and
+    // re-render from the verbs, never from the panel's guess.
+    root.runUpdateCheck()
+  }
+
+  function loadDocs() {
+    if (!docsListProcess.running) docsListProcess.running = true
+  }
+
+  function onDocsList(output) {
+    var parsed = null
+    try {
+      parsed = JSON.parse(String(output || ""))
+    } catch (e) {
+      parsed = null
+    }
+    if (parsed && Array.isArray(parsed.docs))
+      root.docsList = parsed.docs
+  }
+
+  function readDoc(id) {
+    root.docsCurrent = id
+    root.docsText = ""
+    docsReadProcess.command = [docsPath, "read", id]
+    docsReadProcess.running = true
+  }
+
+  function onDocRead(output) {
+    var parsed = null
+    try {
+      parsed = JSON.parse(String(output || ""))
+    } catch (e) {
+      parsed = null
+    }
+    if (parsed && parsed.text !== undefined)
+      root.docsText = String(parsed.text)
+    else if (parsed && parsed.error)
+      root.docsText = String(parsed.error)
+  }
+
+  function selectCaptureKind(kind) {
+    root.captureKindSel = kind
+    root.saveSetting("captureKind", kind)
+  }
+
+  function refreshCaptureStatus() {
+    if (!captureStatusProcess.running)
+      captureStatusProcess.running = true
+  }
+
+  function onCaptureStatus(output) {
+    var parsed = null
+    try {
+      parsed = JSON.parse(String(output || ""))
+    } catch (e) {
+      parsed = null
+    }
+    if (parsed && typeof parsed === "object") root.captureStatus = parsed
+  }
+
+  function runCapture() {
+    if (captureProcess.running) return
+    root.captureBusy = true
+    root.captureNotice = ""
+    captureProcess.command = [capturePath, "capture", root.captureKindSel]
+    captureProcess.running = true
+  }
+
+  function onCaptureDone(output) {
+    root.captureBusy = false
+    var result = null
+    try {
+      result = JSON.parse(String(output || ""))
+    } catch (e) {
+      result = null
+    }
+    if (!result) {
+      root.captureNotice = "the capture verb returned nothing readable"
+    } else if (result.ok && result.capture) {
+      root.captureNotice = "saved " + String(result.capture.name || "")
+        + (result.capture.recordId
+           ? "  ·  record " + String(result.capture.recordId)
+           : "  ·  " + String(result.recordNote
+                              || "kept as a file only"))
+    } else {
+      root.captureNotice = String(result.reason || "the capture failed")
+    }
+    root.refreshCaptureStatus()
   }
 
   function saveSetting(key, value) {
@@ -194,6 +472,93 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: probe.refresh()
+    }
+  }
+
+  Process {
+    id: captureStatusProcess
+    running: false
+    command: [root.capturePath, "status"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) { root.onCaptureStatus(text) }
+    }
+  }
+
+  Process {
+    id: statusProcess
+    running: false
+    command: [root.statusPath]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) { root.onStateStatus(text) }
+    }
+  }
+
+  Process {
+    id: updateCheckProcess
+    running: false
+    command: [root.updateCheckPath]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) { root.onUpdateCheck(text) }
+    }
+  }
+
+  Process {
+    id: updateProcess
+    running: false
+    command: [root.updatePath]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) { root.onUpdateDone(text) }
+    }
+    onRunningChanged: {
+      // A verb that dies without output must not leave the
+      // Updates group busy forever.
+      if (!running && root.updateBusy) {
+        root.updateBusy = false
+        if (root.updateVerdict === "")
+          root.updateVerdict = "the update ended without a verdict"
+      }
+    }
+  }
+
+  Process {
+    id: docsListProcess
+    running: false
+    command: [root.docsPath, "list"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) { root.onDocsList(text) }
+    }
+  }
+
+  Process {
+    id: docsReadProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) { root.onDocRead(text) }
+    }
+  }
+
+  Process {
+    id: captureProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) { root.onCaptureDone(text) }
+    }
+    onRunningChanged: {
+      // A capture process that dies without output must not
+      // leave the tab busy forever.
+      if (!running && root.captureBusy) {
+        root.captureBusy = false
+        if (root.captureNotice === "")
+          root.captureNotice = "the capture ended without a result"
+        root.refreshCaptureStatus()
+      }
     }
   }
 
@@ -293,6 +658,50 @@ Item {
             }
           }
 
+          Text {
+            Layout.fillWidth: true
+            text: "Open this panel: click the chat widget in the bar, "
+              + "or run omarchy-shell somacomarchy.conversation open, "
+              + "or omarchy-shell shell toggle somacomarchy.conversation"
+            color: Qt.darker(Color.foreground, 1.6)
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+          }
+
+          // The tab bar: tabs are capability seats (BUILD.md,
+          // SOM-DOC-11031). The active tab persists, so the
+          // panel reopens where it was left.
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(6)
+
+            Button {
+              text: "Chat"
+              font.bold: root.activeTab === "chat"
+              onClicked: root.selectTab("chat")
+            }
+
+            Button {
+              text: "Capture"
+              font.bold: root.activeTab === "capture"
+              onClicked: root.selectTab("capture")
+            }
+
+            Button {
+              text: "State"
+              font.bold: root.activeTab === "state"
+              onClicked: root.selectTab("state")
+            }
+
+            Button {
+              text: "Docs"
+              font.bold: root.activeTab === "docs"
+              onClicked: root.selectTab("docs")
+            }
+
+            Item { Layout.fillWidth: true }
+          }
+
           // Server down: say so, and name the route. This panel
           // starts nothing — the lifecycle is the Tessera panel's.
           GroupBox {
@@ -310,6 +719,12 @@ Item {
               wrapMode: Text.Wrap
             }
           }
+
+          // ---- Chat tab: the original panel, unchanged. ----
+          ColumnLayout {
+            Layout.fillWidth: true
+            visible: root.activeTab === "chat"
+            spacing: Style.space(10)
 
           GroupBox {
             Layout.fillWidth: true
@@ -545,6 +960,582 @@ Item {
               }
             }
           }
+
+          } // end Chat tab
+
+          // ---- Capture tab (v0.2.0, SOM-DOC-11031). ----
+          ColumnLayout {
+            Layout.fillWidth: true
+            visible: root.activeTab === "capture"
+            spacing: Style.space(10)
+
+            GroupBox {
+              Layout.fillWidth: true
+              title: "Capture"
+
+              ColumnLayout {
+                anchors.fill: parent
+                spacing: Style.space(8)
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "Captures are files for you, saved through the stack's own screenshot route. "
+                    + "The loaded model is text-only and cannot see them — attaching a capture to an ask "
+                    + "waits for a vision-capable serve."
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                // Degradation is a named line, never a dead tab.
+                Text {
+                  Layout.fillWidth: true
+                  visible: !!root.captureTool && !!root.captureTool.degraded
+                  text: root.captureTool ? String(root.captureTool.degraded) : ""
+                  color: "#c0392b"
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: !root.captureStatus
+                  text: "checking the capture route…"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                }
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Repeater {
+                    model: root.captureKinds
+
+                    Button {
+                      required property string modelData
+                      text: modelData
+                      font.bold: root.captureKindSel === modelData
+                      enabled: !root.captureTool
+                        || (root.captureTool.kinds || []).indexOf(modelData) >= 0
+                      onClicked: root.selectCaptureKind(modelData)
+                    }
+                  }
+
+                  Item { Layout.fillWidth: true }
+
+                  Button {
+                    text: root.captureBusy ? "Capturing…" : "Capture"
+                    enabled: !root.captureBusy && !!root.captureTool
+                      && !root.captureTool.degraded
+                    onClicked: root.runCapture()
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "Kinds the route on this box cannot take are greyed out. "
+                    + "fullscreen is immediate; region, windows, smart and scroll open the screenshot tool's own picker. "
+                    + "The selected kind is the tab's default and persists."
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: root.captureNotice !== ""
+                  text: root.captureNotice
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "Folder: " + (root.captureStatus
+                    ? String(root.captureStatus.folder || "") : "…")
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+            }
+
+            GroupBox {
+              Layout.fillWidth: true
+              title: "Captures"
+
+              ColumnLayout {
+                anchors.fill: parent
+                spacing: Style.space(6)
+
+                ListView {
+                  id: captureView
+                  Layout.fillWidth: true
+                  Layout.preferredHeight: 170
+                  clip: true
+                  spacing: Style.space(4)
+                  model: root.captureList
+
+                  delegate: ColumnLayout {
+                    width: ListView.view.width
+                    spacing: 0
+
+                    Text {
+                      Layout.fillWidth: true
+                      text: String(modelData.name || "")
+                      color: Color.foreground
+                      font.pixelSize: Style.font.body
+                    }
+
+                    Text {
+                      Layout.fillWidth: true
+                      text: String(modelData.ts || "").replace("T", " ")
+                        + (modelData.width
+                           ? "  ·  " + modelData.width + "×" + modelData.height
+                           : "")
+                        + "  ·  " + Math.max(1, Math.round((modelData.bytes || 0) / 1024)) + " KB"
+                        + (modelData.recordId
+                           ? "  ·  record " + String(modelData.recordId)
+                           : "  ·  file only (no memory record)")
+                      color: Qt.darker(Color.foreground, 1.6)
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+
+                  Text {
+                    anchors.centerIn: parent
+                    visible: captureView.count === 0
+                    text: "No captures yet — take one above."
+                    color: Qt.darker(Color.foreground, 1.5)
+                    font.pixelSize: Style.font.body
+                  }
+                }
+              }
+            }
+
+            GroupBox {
+              Layout.fillWidth: true
+              title: "Capture settings"
+
+              ColumnLayout {
+                anchors.fill: parent
+                spacing: Style.space(6)
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
+
+                  Text {
+                    text: "Captures folder"
+                    color: Color.foreground
+                    font.pixelSize: Style.font.body
+                    Layout.preferredWidth: 130
+                  }
+
+                  TextField {
+                    id: captureDirEdit
+                    Layout.fillWidth: true
+                    text: root.captureDirField
+                    placeholderText: "default: Pictures/Captures"
+                    color: Color.foreground
+                    font.pixelSize: Style.font.body
+                    background: Rectangle {
+                      color: Color.popups.background
+                      radius: Style.cornerRadius
+                      border.color: Qt.darker(Color.foreground, 1.8)
+                    }
+                    onTextEdited: root.captureDirField = text
+                  }
+
+                  Button {
+                    text: "Apply"
+                    onClicked: {
+                      root.saveSetting("captureDir", root.captureDirField)
+                      root.refreshCaptureStatus()
+                    }
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "The folder is a panel setting, stored by the panel itself (bin/conversation-state). "
+                    + "Leave it empty for the default — the pictures folder's Captures subfolder, because captures "
+                    + "are your artifacts, not plugin state."
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+            }
+          } // end Capture tab
+
+          // ---- State tab (v0.3.0, SOM-DOC-11038; ST1–ST5). ----
+          ColumnLayout {
+            Layout.fillWidth: true
+            visible: root.activeTab === "state"
+            spacing: Style.space(10)
+
+            Text {
+              Layout.fillWidth: true
+              visible: !root.stateStatus
+              text: "reading this panel's state…"
+              color: Qt.darker(Color.foreground, 1.5)
+              font.pixelSize: Style.font.caption
+            }
+
+            GroupBox {
+              Layout.fillWidth: true
+              title: "This panel"
+              visible: !!root.stateStatus
+
+              ColumnLayout {
+                anchors.fill: parent
+                spacing: Style.space(6)
+
+                Text {
+                  Layout.fillWidth: true
+                  text: root.stIdentity
+                    ? String(root.stIdentity.id) + "  ·  v"
+                      + String(root.stIdentity.version || "?")
+                    : ""
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: root.stIdentity
+                    ? "Update source: " + String(root.stIdentity.repo || "")
+                      + " (branch " + String(root.stIdentity.branch || "")
+                      + ") — graded from the repo's own manifest bytes"
+                    : ""
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: root.updateGloss()
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: !!root.updateComponent()
+                    && !!root.updateComponent().upstream
+                    && !!root.updateComponent().upstream.source
+                  text: root.updateComponent()
+                    ? "graded from the " + String(root.updateComponent().upstream.source)
+                      + " source · " + String(root.updateCheck.checkedAt || "").substring(0, 19).replace("T", " ")
+                    : ""
+                  color: Qt.darker(Color.foreground, 1.6)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+            }
+
+            GroupBox {
+              Layout.fillWidth: true
+              title: "Updates"
+              visible: !!root.stateStatus
+
+              ColumnLayout {
+                anchors.fill: parent
+                spacing: Style.space(8)
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
+
+                  Button {
+                    text: updateCheckProcess.running ? "Checking…" : "Check"
+                    enabled: !updateCheckProcess.running && !root.updateBusy
+                    onClicked: root.runUpdateCheck()
+                  }
+
+                  Button {
+                    // The contract's gate: enabled ONLY on
+                    // `available` — never on ahead or unknown.
+                    text: root.updateBusy ? "Updating…" : "Update"
+                    enabled: root.updateState() === "available"
+                      && !root.updateBusy
+                    onClicked: root.runUpdate()
+                  }
+
+                  Item { Layout.fillWidth: true }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: root.updateVerdict !== ""
+                  text: root.updateVerdict
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "Check grades this build against the published repo; Update snapshots "
+                    + "the installed copy into this panel's state backups, installs the repo copy, "
+                    + "and re-enables the plugin. A build ahead of the published one is never "
+                    + "overwritten."
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+            }
+
+            GroupBox {
+              Layout.fillWidth: true
+              title: "Server"
+
+              ColumnLayout {
+                anchors.fill: parent
+                spacing: Style.space(6)
+
+                Text {
+                  Layout.fillWidth: true
+                  text: probe.state === "serving"
+                    ? "serving — " + (probe.modelLabel || "model")
+                      + " on :" + probe.port
+                    : probe.state === "down"
+                      ? "down — start it from the Tessera panel"
+                      : "checking…"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "The serve health this panel depends on, from its probe. The lifecycle "
+                    + "belongs to the Tessera panel; this panel starts nothing."
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+            }
+
+            GroupBox {
+              Layout.fillWidth: true
+              title: "State footprint"
+              visible: !!root.stFootprint
+
+              ColumnLayout {
+                anchors.fill: parent
+                spacing: Style.space(4)
+
+                Text {
+                  Layout.fillWidth: true
+                  text: root.stFootprint
+                    ? String(root.stFootprint.stateDir || "") : ""
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: root.stFootprint
+                    ? (Math.max(1, Math.round((root.stFootprint.bytes || 0) / 1024))) + " KB total"
+                    : ""
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                }
+
+                Repeater {
+                  model: root.stContents
+
+                  Text {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: String(modelData.name || "")
+                      + "  ·  " + Math.max(1, Math.round((modelData.bytes || 0) / 1024)) + " KB"
+                    color: Qt.darker(Color.foreground, 1.3)
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+              }
+            }
+
+            GroupBox {
+              Layout.fillWidth: true
+              title: "Records"
+              visible: !!root.stRecords
+
+              ColumnLayout {
+                anchors.fill: parent
+                spacing: Style.space(4)
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: !!root.stThread
+                  text: root.stThread
+                    ? "Shared thread: " + Number(root.stThread.count || 0)
+                      + " records — " + String(root.stThread.file || "")
+                    : ""
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: !!root.stMem && !!root.stMem.present
+                  text: root.stMem
+                    ? "Memory store: " + Number(root.stMem.records || 0)
+                      + " records · " + Number(root.stMem.live || 0)
+                      + " live · " + Number(root.stMem.superseded || 0)
+                      + " superseded"
+                    : ""
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.Wrap
+                }
+
+                Repeater {
+                  model: root.stKinds
+
+                  Text {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: "kind " + String(modelData.name || "")
+                      + "  ·  " + Number(modelData.count || 0)
+                    color: Qt.darker(Color.foreground, 1.3)
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: !!root.stMem && !root.stMem.present
+                  text: root.stMem ? String(root.stMem.note || "") : ""
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+            }
+
+            GroupBox {
+              Layout.fillWidth: true
+              title: "Last verdicts"
+
+              ColumnLayout {
+                anchors.fill: parent
+                spacing: Style.space(4)
+
+                Repeater {
+                  model: root.stVerdicts
+
+                  Text {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: String(modelData.ts || "").substring(0, 19).replace("T", " ")
+                      + "  ·  " + String(modelData.line || "")
+                    color: Color.foreground
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.Wrap
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: root.stVerdicts.length === 0
+                  text: "No verdicts yet — update verdicts land here."
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                }
+              }
+            }
+          } // end State tab
+
+          // ---- Docs tab (v0.3.0, SOM-DOC-11038; DC1–DC4). ----
+          ColumnLayout {
+            Layout.fillWidth: true
+            visible: root.activeTab === "docs"
+            spacing: Style.space(10)
+
+            Text {
+              Layout.fillWidth: true
+              text: "The docs this panel ships, read from the shipped files — there is no second "
+                + "copy. Rendering is plain text: the source's own line breaks carry the "
+                + "structure, and diagrams appear as their source text."
+              color: Qt.darker(Color.foreground, 1.5)
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              Repeater {
+                model: root.docsList
+
+                Button {
+                  required property var modelData
+                  text: String(modelData.id || "")
+                  font.bold: root.docsCurrent === modelData.id
+                  enabled: modelData.present !== false
+                  onClicked: root.readDoc(String(modelData.id))
+                }
+              }
+
+              Item { Layout.fillWidth: true }
+
+              Button {
+                text: "Reload list"
+                onClicked: root.loadDocs()
+              }
+            }
+
+            Text {
+              Layout.fillWidth: true
+              visible: root.docsCurrent !== ""
+              text: {
+                for (var i = 0; i < root.docsList.length; i++)
+                  if (root.docsList[i].id === root.docsCurrent)
+                    return String(root.docsList[i].title || "")
+                return ""
+              }
+              color: Color.foreground
+              font.pixelSize: Style.font.body
+              wrapMode: Text.Wrap
+            }
+
+            TextEdit {
+              Layout.fillWidth: true
+              Layout.preferredHeight: 430
+              visible: root.docsCurrent !== ""
+              text: root.docsText
+              readOnly: true
+              selectByMouse: true
+              color: Color.foreground
+              font.pixelSize: Style.font.body
+              wrapMode: TextEdit.Wrap
+            }
+
+            Text {
+              Layout.fillWidth: true
+              visible: root.docsCurrent === ""
+              text: root.docsList.length === 0
+                ? "reading the shipped docs list…"
+                : "Pick a doc above to read it here."
+              color: Qt.darker(Color.foreground, 1.5)
+              font.pixelSize: Style.font.body
+            }
+          } // end Docs tab
 
           Text {
             Layout.fillWidth: true

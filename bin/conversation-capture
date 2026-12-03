@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+# somacomarchy.conversation screen capture: the Capture tab's
+# engine (v0.2.0, SOM-DOC-11031). One JSON object per verb on
+# stdout; the QML never shells out itself.
+#
+# Mechanism — the stack's own, researched from the Omarchy
+# source tree, not invented here:
+#   Primary: `omarchy capture screenshot <kind> save`, the
+#   Omasnap route Omarchy ships (bin/omarchy-capture-screenshot
+#   execs `omasnap --notify [--save] <kind>`). Kinds are
+#   Omasnap's modes: smart | region | windows | fullscreen |
+#   scroll. fullscreen is the only non-interactive kind; the
+#   others open Omasnap's own pickers. The output folder is
+#   steered with OMASNAP_SCREENSHOT_DIR, the override the
+#   Omarchy command itself documents.
+#   Fallback: grim (fullscreen; region too when slurp is
+#   present), for a box where the Omarchy router is absent.
+#   Neither: the capture is refused with a named reason — a
+#   missing tool is a line in the tab, never a silent no-op.
+#
+# Folder: the captures are the human's artifacts, so they live
+# in the pictures world, not in plugin state: the XDG pictures
+# dir's Captures subfolder by default (xdg-user-dir PICTURES,
+# else $XDG_PICTURES_DIR, else ~/Pictures). The panel's
+# captureDir setting overrides it; $CONVERSATION_CAPTURE_DIR
+# overrides both (tests).
+#
+# Naming: whatever the backend called its file, a landed
+# capture is renamed to capture-<YYYYMMDD>-<HHMMSS>-<kind>.png
+# with a numeric suffix on collision — timestamped and
+# collision-free by construction.
+#
+# Records: one imbuuid-mem record per capture when the mem
+# plugin is present (kind "capture", registered through its
+# mem-kind mechanism on first use; body.surface is
+# "conversation", body carries the file ref, the capture kind
+# and the pixel dimensions). When the mem plugin is absent the
+# capture still lands as a file and the result says so — a
+# capture never fails for want of a record.
+#
+# Vision honesty: the record and the tab describe a file for
+# the human. Nothing here sends a capture to the model; the
+# currently served model is text-only (see BUILD.md, 11031).
+#
+# Usage:
+#   conversation-capture status          folder, tool, kinds,
+#                                        captures, settings
+#   conversation-capture list            captures, newest first
+#   conversation-capture capture [kind]  take one (default: the
+#                                        panel's captureKind)
+
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+KINDS = ["fullscreen", "region", "windows", "smart", "scroll"]
+GRIM_KINDS = ["fullscreen", "region"]
+CAPTURE_TIMEOUT = 180  # the interactive pickers take human time
+
+
+def conversation_state_dir():
+    return os.environ.get(
+        "CONVERSATION_STATE_DIR",
+        os.path.join(os.environ.get(
+            "XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
+            "omarchy", "conversation"))
+
+
+def load_settings():
+    settings = {"captureKind": "fullscreen", "captureDir": ""}
+    try:
+        with open(os.path.join(conversation_state_dir(),
+                               "ui-state.json"),
+                  encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return settings
+    if isinstance(raw, dict):
+        if raw.get("captureKind") in KINDS:
+            settings["captureKind"] = raw["captureKind"]
+        if isinstance(raw.get("captureDir"), str):
+            settings["captureDir"] = raw["captureDir"]
+    return settings
+
+
+def pictures_dir():
+    xdg = shutil.which("xdg-user-dir")
+    if xdg:
+        try:
+            out = subprocess.run([xdg, "PICTURES"], capture_output=True,
+                                 text=True, timeout=5)
+            path = out.stdout.strip()
+            if out.returncode == 0 and path:
+                return path
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return os.environ.get("XDG_PICTURES_DIR",
+                          os.path.expanduser("~/Pictures"))
+
+
+def captures_folder(settings):
+    override = os.environ.get("CONVERSATION_CAPTURE_DIR")
+    if override:
+        return override
+    if settings.get("captureDir"):
+        return os.path.expanduser(settings["captureDir"])
+    return os.path.join(pictures_dir(), "Captures")
+
+
+def find_tool():
+    """The capture route this box offers, or a named absence."""
+    if shutil.which("omarchy") and shutil.which("omasnap"):
+        return {"route": "omasnap", "kinds": list(KINDS),
+                "degraded": None}
+    if shutil.which("grim"):
+        kinds = ["fullscreen"]
+        if shutil.which("slurp"):
+            kinds.append("region")
+        return {"route": "grim", "kinds": kinds,
+                "degraded": None}
+    return {"route": None, "kinds": [],
+            "degraded": "no capture tool on this box: the Omarchy "
+                        "capture route (omarchy + omasnap) is absent "
+                        "and grim was not found on PATH"}
+
+
+def png_dimensions(path):
+    """(width, height) from a PNG's IHDR, or (None, None)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(33)
+    except OSError:
+        return None, None
+    if len(head) < 29 or head[:8] != b"\x89PNG\r\n\x1a\n" \
+            or head[12:16] != b"IHDR":
+        return None, None
+    width, height = struct.unpack(">II", head[16:24])
+    return width, height
+
+
+_MEM_ENV = {"mem-add": "IMBUUID_MEM_ADD",
+            "mem-kind": "IMBUUID_MEM_KIND",
+            "mem-tail": "IMBUUID_MEM_TAIL"}
+
+
+def _mem_verb(name):
+    """Locate an imbuuid-mem verb: explicit env path, then the
+    sibling plugin tree, then PATH — the discovery order
+    conversation-ask uses for mem-context. The sibling is named
+    by plugin id (somacomarchy.imbuuid-mem): on device the
+    plugins sit side by side under the shell's plugins dir.
+    In this source tree the mem plugin's folder is imbuuid-mem,
+    so tree-side runs use the env overrides, as the ask's
+    integration tests do with IMBUUID_MEM_CONTEXT."""
+    env = os.environ.get(_MEM_ENV.get(name, ""))
+    if env:
+        return env if os.path.isfile(env) else None
+    here = os.path.dirname(os.path.abspath(__file__))
+    sibling = os.path.normpath(os.path.join(
+        here, "..", "..", "somacomarchy.imbuuid-mem", "bin", name))
+    if os.path.isfile(sibling):
+        return sibling
+    return shutil.which(name)
+
+
+def _run_json(cmd, timeout=15):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True,
+                             timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    try:
+        return json.loads(out.stdout)
+    except ValueError:
+        return None
+
+
+def mem_records_by_file():
+    """basename -> record id for kind=capture records, or {}
+    when the mem plugin is absent or unreadable."""
+    tail = _mem_verb("mem-tail")
+    if not tail:
+        return {}
+    data = _run_json([tail, "500", "--kind", "capture"], timeout=20)
+    if not data:
+        return {}
+    found = {}
+    for record in data.get("records", []):
+        body = record.get("body") or {}
+        ref = body.get("file")
+        if ref:
+            found[os.path.basename(ref)] = record.get("id")
+    return found
+
+
+def write_mem_record(entry):
+    """Append the capture's record; returns (record_id, note).
+    A missing or failing mem plugin yields (None, reason) and
+    never fails the capture."""
+    add = _mem_verb("mem-add")
+    kind_verb = _mem_verb("mem-kind")
+    if not add or not kind_verb:
+        return None, "imbuuid-mem not present — the capture is a file only"
+    kinds = _run_json([kind_verb, "list"])
+    names = [k.get("name") for k in (kinds or {}).get("kinds", [])]
+    if "capture" not in names:
+        made = _run_json([kind_verb, "add", "capture",
+                          "screen capture taken from the "
+                          "conversation panel"])
+        if made is None:
+            return None, "imbuuid-mem kind registration failed — " \
+                         "the capture is a file only"
+    body = {"surface": "conversation",
+            "file": entry["path"],
+            "captureKind": entry["kind"],
+            "width": entry["width"],
+            "height": entry["height"],
+            "bytes": entry["bytes"]}
+    record = _run_json(
+        [add, "--kind", "capture", "--source",
+         "somacomarchy.conversation",
+         "--summary", "capture %s %s" % (entry["kind"], entry["name"]),
+         "--body", json.dumps(body)], timeout=20)
+    if not record or record.get("error"):
+        return None, "imbuuid-mem record failed — the capture is " \
+                     "a file only"
+    return record.get("id"), None
+
+
+def list_captures(folder):
+    if not os.path.isdir(folder):
+        return []
+    records = mem_records_by_file()
+    entries = []
+    for name in os.listdir(folder):
+        if not name.lower().endswith((".png", ".jpg", ".jpeg")):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        width, height = png_dimensions(path)
+        kind = None
+        stem = os.path.splitext(name)[0]
+        for candidate in KINDS:
+            if ("-" + candidate) in stem:
+                kind = candidate
+        entries.append({
+            "name": name, "path": path,
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S",
+                                time.localtime(stat.st_mtime)),
+            "kind": kind, "width": width, "height": height,
+            "bytes": stat.st_size,
+            "recordId": records.get(name)})
+    entries.sort(key=lambda e: e["ts"], reverse=True)
+    return entries
+
+
+def _snapshot(folder):
+    try:
+        return set(os.listdir(folder))
+    except OSError:
+        return set()
+
+
+def take_capture(kind, settings):
+    folder = captures_folder(settings)
+    tool = find_tool()
+    if tool["route"] is None:
+        return {"ok": False, "reason": tool["degraded"]}
+    if kind not in tool["kinds"]:
+        return {"ok": False,
+                "reason": "the %s route on this box cannot take a "
+                          "%s capture (it offers: %s)"
+                          % (tool["route"], kind,
+                             ", ".join(tool["kinds"]))}
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False,
+                "reason": "the captures folder %s could not be "
+                          "created — %s" % (folder, exc)}
+    before = _snapshot(folder)
+    env = dict(os.environ, OMASNAP_SCREENSHOT_DIR=folder)
+    try:
+        if tool["route"] == "omasnap":
+            proc = subprocess.run(
+                ["omarchy", "capture", "screenshot", kind, "save"],
+                capture_output=True, text=True, env=env,
+                timeout=CAPTURE_TIMEOUT)
+        else:  # grim fallback writes where it is told
+            tmp = os.path.join(folder, ".grim-incoming.png")
+            if kind == "region":
+                geo = subprocess.run(["slurp"], capture_output=True,
+                                     text=True, timeout=CAPTURE_TIMEOUT)
+                if geo.returncode != 0:
+                    return {"ok": False,
+                            "reason": "the region pick was cancelled"}
+                proc = subprocess.run(["grim", "-g", geo.stdout.strip(),
+                                       tmp], capture_output=True,
+                                      text=True, timeout=60)
+            else:
+                proc = subprocess.run(["grim", tmp], capture_output=True,
+                                      text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return {"ok": False,
+                "reason": "the capture did not finish within %d s"
+                          % CAPTURE_TIMEOUT}
+    except OSError as exc:
+        return {"ok": False,
+                "reason": "the capture tool failed to run — %s" % exc}
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return {"ok": False,
+                "reason": "the capture tool exited %d%s"
+                          % (proc.returncode,
+                             (" — " + detail[-1]) if detail else "")}
+    new = [n for n in _snapshot(folder) - before
+           if n.lower().endswith((".png", ".jpg", ".jpeg"))]
+    if not new:
+        return {"ok": False,
+                "reason": "the capture tool ran but saved no file "
+                          "in %s — if this is the Omasnap route, "
+                          "check [output] autosave in "
+                          "~/.config/omasnap/omasnap.conf" % folder}
+    landed = max((os.path.join(folder, n) for n in new),
+                 key=lambda p: os.stat(p).st_mtime)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    ext = os.path.splitext(landed)[1].lower() or ".png"
+    base = "capture-%s-%s" % (stamp, kind)
+    target = os.path.join(folder, base + ext)
+    suffix = 2
+    while os.path.exists(target):
+        target = os.path.join(folder, "%s-%d%s" % (base, suffix, ext))
+        suffix += 1
+    if os.path.abspath(landed) != os.path.abspath(target):
+        os.rename(landed, target)
+    width, height = png_dimensions(target)
+    entry = {"name": os.path.basename(target), "path": target,
+             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+             "kind": kind, "width": width, "height": height,
+             "bytes": os.stat(target).st_size, "recordId": None}
+    record_id, note = write_mem_record(entry)
+    entry["recordId"] = record_id
+    result = {"ok": True, "capture": entry, "folder": folder,
+              "route": tool["route"]}
+    if note:
+        result["recordNote"] = note
+    return result
+
+
+def main(argv):
+    verb = argv[1] if len(argv) > 1 else "status"
+    settings = load_settings()
+    folder = captures_folder(settings)
+    if verb == "status":
+        print(json.dumps({
+            "folder": folder,
+            "tool": find_tool(),
+            "settings": settings,
+            "captures": list_captures(folder)}))
+        return 0
+    if verb == "list":
+        print(json.dumps({"folder": folder,
+                          "captures": list_captures(folder)}))
+        return 0
+    if verb == "capture":
+        kind = argv[2] if len(argv) > 2 else settings["captureKind"]
+        if kind not in KINDS:
+            print(json.dumps({
+                "ok": False,
+                "reason": "unknown capture kind %r (one of: %s)"
+                          % (kind, ", ".join(KINDS))}))
+            return 1
+        result = take_capture(kind, settings)
+        print(json.dumps(result))
+        return 0 if result.get("ok") else 1
+    print("usage: conversation-capture status | list | "
+          "capture [kind]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -16,6 +16,17 @@
 #   machineContext bool, default false — prepend this box's
 #                  readings to the outgoing prompt.
 #   expanded       bool, default false — the window's big shape.
+#   activeTab      chat|capture|state|docs, default chat — the
+#                  tab the panel reopens on (v0.2.0 tab shell,
+#                  SOM-DOC-11031; state + docs seats added
+#                  v0.3.0, SOM-DOC-11038).
+#   captureKind    smart|region|windows|fullscreen|scroll,
+#                  default fullscreen — the Capture tab's
+#                  preselected capture kind.
+#   captureDir     string, default "" — the captures folder;
+#                  empty means the computed default (the XDG
+#                  pictures dir's Captures subfolder, resolved
+#                  by bin/conversation-capture).
 #
 # Corrupt-file discipline: a state file that does not parse is
 # reported on stderr and PRESERVED (renamed aside), never silently
@@ -28,7 +39,7 @@
 state_dir="${CONVERSATION_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/conversation}"
 state_file="$state_dir/ui-state.json"
 
-defaults='{"maxTokens": 8192, "historyDepth": 8, "machineContext": false, "expanded": false}'
+defaults='{"maxTokens": 8192, "historyDepth": 8, "machineContext": false, "expanded": false, "activeTab": "chat", "captureKind": "fullscreen", "captureDir": ""}'
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "conversation-state: jq not found on PATH" >&2
@@ -82,8 +93,27 @@ case "${1:-}" in
           || { echo "conversation-state: $key must be true or false" >&2; exit 2; }
         jqarg=(--argjson v "$value")
         ;;
+      activeTab)
+        [[ $value == "chat" || $value == "capture" \
+           || $value == "state" || $value == "docs" ]] \
+          || { echo "conversation-state: activeTab must be chat, capture, state or docs" >&2; exit 2; }
+        jqarg=(--arg v "$value")
+        ;;
+      captureKind)
+        case "$value" in
+          smart|region|windows|fullscreen|scroll) ;;
+          *) echo "conversation-state: captureKind must be smart, region, windows, fullscreen or scroll" >&2; exit 2 ;;
+        esac
+        jqarg=(--arg v "$value")
+        ;;
+      captureDir)
+        # Any string names the folder ("" = the computed
+        # default); the capture verb validates it is usable
+        # when a capture runs and says so if it is not.
+        jqarg=(--arg v "$value")
+        ;;
       *)
-        echo "conversation-state: unknown key '$key' (maxTokens | historyDepth | machineContext | expanded)" >&2
+        echo "conversation-state: unknown key '$key' (maxTokens | historyDepth | machineContext | expanded | activeTab | captureKind | captureDir) — activeTab takes chat | capture | state | docs" >&2
         exit 2
         ;;
     esac

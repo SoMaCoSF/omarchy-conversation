@@ -1831,3 +1831,87 @@ full, so all suites above ran with TMPDIR on the home
 filesystem (~/tmp-tmpdir); no ENOSPC failure recurred. The
 fleet index row (somacomarchy-plugins) moves to 0.4.11 in
 the same act — WITNESS's act, not this build's.
+
+## v0.4.12 — the browser-lane follow-up round folds in (2026-12-03)
+
+The gap, found by the v0.4.11 record-first sweep: a
+browser-lane turn's follow-up round POSTs again through
+`ask_streaming` / `ask_whole` inside `run_browser_lane`,
+and its usage (`_usage2`) was discarded — only the turn's
+first ask folded into the surface's Infomarchy projection.
+Browser-lane turns therefore undercounted. The founder's
+rule: the token record is kept by model for the whole ask
+surface; a turn's follow-up round is part of that turn's
+spend.
+
+- **Accumulation, in the lane's own shape.**
+  `run_browser_lane` now takes the first ask's usage
+  (`first_usage`) and returns the turn total as a fifth
+  value. A new helper, `_accumulate_usage(total, extra)`,
+  sums numeric token counts key by key across the rounds
+  (prompt / completion / total, and any other count the
+  lane reports, under the lane's own key spellings); a
+  round that reports no usage — or no count for a key —
+  contributes nothing for it, never an invented number.
+  The follow-up round's usage folds in the moment the
+  round returns, even when its reply is empty (the spend
+  happened). `main()` replaces the turn's `usage` with the
+  accumulated total before the single
+  `record_infomarchy_usage(model, usage, budget, surface)`
+  call, so the projection, the receipt, and the done
+  event's usage all carry the turn total, keyed by the
+  turn's card model — every round rides the same lane and
+  card, so no second model key is minted. The fold still
+  happens exactly once per turn (one prompt counted);
+  no new record shape: the ask record keeps its existing
+  fields (`laneReplies` already carries each round's
+  reply), and the Infomarchy receipt keeps its existing
+  fields with the summed counts.
+- **Fixture** (tests/test_conversation.py):
+  `TestInfomarchyBrowserFollowup` — a stub browser lane at
+  the ask's own `browserlib` import seam (present, one
+  act-class `open` dispatch receipted; the real lane's
+  end-to-end stays graded in test_browser_lane.py) drives
+  a browser-host turn whose scripted lane reports 700/300
+  (total 1000) on the first ask and a distinct 200/100
+  (total 300) on the follow-up round. The browser-host
+  projection folds the SUM as one turn: receipt and done
+  event at 900 input / 400 output, `todayTotalTokens`
+  1300, `todayTokensByModel {fake-model-1: 1300}`,
+  `modelUsage` 900/400, `totalPrompts` 1, and the ask
+  record's receipt matching with both rounds in
+  `laneReplies`. The decide stub gains the
+  `browser-host:` address prefix, in the `draw:` pattern.
+  The existing Infomarchy fixtures stay green: absent
+  tracker still writes, two-model readback (both keys,
+  separated totals, real pin collector), and two surfaces
+  two projections — all re-run in tree and clone below.
+
+**Ship:** feature commit da19ce0 pushed to
+SoMaCoSF/omarchy-conversation and verified by ls-remote
+(`da19ce0…` at refs/heads/main). Suite on the final
+bytes: 141 tests in the tree (140 at the v0.4.11 baseline
++ 1 new, the follow-up fixture) — 140 pass, ONE failure:
+`TestBrowserViewRender.test_browser_tab_renders_the_session`
+(the qml-rig render check), the known rig flake, graded
+plainly as NOT this build's regression: it fails
+standalone on the pristine v0.4.10 tree (d97f625), it
+failed standalone again on this tree today, and this
+build touches no QML. (In the fresh-clone run below it
+skips, stated — no qml-rig sibling in the standalone
+layout — rather than passing or failing.) One environment note, stated: the first tree
+attempt ran without cargo on PATH and the browser-lane
+end-to-end class failed in setUp (`cargo not found`, the
+install verb's named refusal); re-run with
+`~/.cargo/bin` on PATH, that class passes and only the
+rig flake remains. Fresh-clone proof on the pushed head
+(standalone clone under ~/tmp-tmpdir/clone-v0412): 141
+ran, OK, 13 stated skips (the mem-integration tests and
+the sibling-dependent classes — they run in the
+super-tree; the Infomarchy fixtures, the new follow-up
+fixture and both real-collector readbacks included, run
+in the clone too, against the pin worktree). Environment
+note: all suites ran with TMPDIR on the home filesystem
+(~/tmp-tmpdir), per the standing discipline. The fleet
+index row (somacomarchy-plugins) moves to 0.4.12 in the
+same act — WITNESS's act, not this build's.

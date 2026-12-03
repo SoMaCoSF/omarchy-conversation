@@ -13,7 +13,11 @@
 #     per-line tolerant (one corrupt line never blanks the tail).
 #     Each item carries its record id, its surface (§4's thread
 #     key) and its proposals (§3), annotated with their ran
-#     state from the thread's note records.
+#     state from the thread's note records. Channel records
+#     (kind "channel", SOM-DOC-11064 — a Witness instruction
+#     injected from channel.md) ride the same list, marked
+#     with their channel id, so the box renders them as the
+#     system-marked turns they are.
 #   - surfaces: the registered chat surfaces (§6a discovery,
 #     SOM-DOC-11042): this tree's chat-surface.json plus every
 #     sibling plugin dir's, invalid files skipped; and the
@@ -62,8 +66,8 @@ if [[ -f $mem_file ]]; then
               = {exit: ($r.body.exit // null),
                  text: ($r.body.text // "")}
          else . end)) as $ran
-      | [.[] | select(.kind == "ask" and .body.reply != null)
-         | . as $rec
+      | [.[] | if (.kind == "ask" and .body.reply != null)
+         then . as $rec
          | {id: $rec.id, ts: $rec.ts, prompt: $rec.body.prompt,
             reply: $rec.body.reply, model: $rec.body.model,
             surface: ($rec.body.surface // "conversation"),
@@ -79,7 +83,15 @@ if [[ -f $mem_file ]]; then
                                         // null),
                               runNote: ($ran[($rec.id + "#"
                                                + ($e.key | tostring))].text
-                                        // null)})]}]
+                                        // null)})]}
+         elif (.kind == "channel")
+         then {id: .id, ts: .ts,
+               channel: (.body.channelId // "?"),
+               prompt: "",
+               reply: (.body.text // ""),
+               model: null, surface: "channel",
+               proposals: []}
+         else empty end]
       | .[-12:]' 2>/dev/null \
     || echo '[]')"
 fi

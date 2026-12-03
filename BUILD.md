@@ -1201,3 +1201,91 @@ conversation + 12 lane); the crate's own suite stays
 green (4). Model competence at tool-calling is graded
 separately — this release proves the lane, not the
 small local model's driving.
+
+## v0.4.7 — the Witness channel: injection and write-back (SOM-DOC-11064, 2026-12-03)
+
+This panel's half of the update loop (the design and the
+file live with the preflight plugin, v0.4.2): `channel.md`
+in the preflight repo is the mailbox between Witness and
+the on-box Tessera host agent, and the operator's
+preflight Update press is its only transport. When a sync
+lands a new WITNESS instruction in the local channel.md,
+this side puts it in front of the agent and carries the
+answer back.
+
+**`bin/conversation-channel status|sync`** (with
+`bin/channellib.py`):
+
+- *File resolution:* `$CONVERSATION_CHANNEL_FILE` wins
+  outright (set-but-invalid means absent, stated); else
+  the sibling preflight tree's `channel.md` (the installed
+  layout); else absent, stated.
+- *Injection:* the oldest unanswered WITNESS turn is
+  appended to the shared thread log as a record of kind
+  `channel` — the system-marked turn: visibly from the
+  channel, carrying its id in `body.channelId`, the
+  instruction text in `body.text`; never a fake user
+  message. The probe's thread program carries channel
+  records alongside ask exchanges, and the panel renders
+  them under a gold `⬡ channel · W-NNN — instruction from
+  Witness (channel.md)` header with the instruction as
+  the body. (QML rendering UNVERIFIED until the box, the
+  fleet's standing grade; the record and probe shapes are
+  pinned by the tests below.)
+- *Issue:* the instruction is then asked through
+  `bin/conversation-ask` itself — no second ask path —
+  framed as what it is ("[channel instruction W-001 —
+  from Witness via channel.md … your reply is written
+  back …]"). The ask leaves its own ordinary record in
+  the thread; ordinary turns are untouched by all of
+  this.
+- *Write-back:* the done event's reply is appended to
+  channel.md as `## TESSERA W-NNN <iso>` under the same
+  id — append-only, the file's existing bytes never
+  rewritten — in addition to appearing in the thread.
+  The next preflight sync carries it home.
+- *Discipline:* one live instruction at a time (a sync
+  processes the oldest unanswered turn only); injection
+  state is this panel's own `channel-state.json`
+  (injected / answered id lists, the marker persisted
+  before the ask runs), so a re-run never re-injects and
+  never re-asks; a turn the file already answers is
+  reconciled as answered whatever the state remembers.
+  A model that is not answering leaves the turn injected
+  and unanswered, the reason stated in the report — and
+  no TESSERA turn is fabricated for it.
+
+**Proof.** `tests/test_channel.py` (6): the full round
+against a fake tesserax server (the channel record lands
+in the log with its id and text; the ask is issued with
+the channel frame on the wire; the reply is written back
+as the TESSERA turn with the original bytes untouched), a
+second sync as a no-op, one-live-instruction ordering,
+and the model-down case (injected, unanswered, reason
+stated, no fabricated turn, no re-injection on retry).
+`tests/test_channel_roundtrip.py` (1, super-tree only,
+stated skip in a standalone clone): the whole loop
+against a scratch bare remote with both plugins' real
+verbs — seed W-001 → preflight sync (the hand-off fires
+this verb) → injection recorded → the scripted agent's
+reply written back → preflight sync pushes → the remote's
+channel.md carries both turns — then a second full turn
+(W-002) the same way. A scripted run of the same round on
+this VM, outside the suite, printed: crank 1
+state=awaiting-witness, inject answered; thread log kinds
+[channel, note, ask]; crank 2 push=pushed; the remote's
+file carrying WITNESS W-001, TESSERA W-001 and the reply.
+Full suite on the final bytes: 104 tests green (with
+`~/.cargo/bin` on PATH for the browser lane's engine
+build, as in v0.4.6).
+
+### Honest remainders
+
+- The channel record renders in the thread through the
+  probe + delegate change above; its on-box appearance is
+  UNVERIFIED until the box pass, like every QML claim in
+  this tree.
+- An instruction whose ask routes to another surface
+  (the decide seam reads the framed prompt) still returns
+  its reply here and is written back the same way — the
+  channel does not pin the surface; it carries the text.

@@ -900,8 +900,12 @@ Item {
 
                   Text {
                     Layout.fillWidth: true
-                    text: "you — " + String(modelData.prompt || "")
-                    color: modelData.pending ? "#C9A227" : Color.accent
+                    text: modelData.channel
+                      ? "⬡ channel · " + String(modelData.channel)
+                        + " — instruction from Witness (channel.md)"
+                      : "you — " + String(modelData.prompt || "")
+                    color: modelData.channel || modelData.pending
+                      ? "#C9A227" : Color.accent
                     font.pixelSize: Style.font.body
                     wrapMode: Text.Wrap
                   }

@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+# somacomarchy.conversation channel: the conversation side of
+# the Witness update loop (SOM-DOC-11064).
+#
+#   conversation-channel status   the channel standing from
+#                                 here: the file found, the
+#                                 unanswered instruction ids,
+#                                 what this side has injected
+#                                 and answered.
+#   conversation-channel sync     one round: inject the
+#                                 oldest unanswered WITNESS
+#                                 turn into the conversation
+#                                 box (a kind:"channel" record
+#                                 in the shared thread log,
+#                                 system-marked, carrying its
+#                                 id), issue it to the host
+#                                 agent through
+#                                 bin/conversation-ask, and
+#                                 write the reply back into
+#                                 channel.md as the TESSERA
+#                                 turn. The preflight Update
+#                                 press invokes this after a
+#                                 pull lands a new instruction;
+#                                 it is equally runnable by
+#                                 hand.
+#
+# Both print one JSON object. Exit 0 on handled paths; an
+# unanswered instruction (no model serving, an ask error)
+# is a stated field with its reason, never a crash and
+# never a fabricated TESSERA turn.
+#
+# Usage: conversation-channel status | sync
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import channellib as lib  # noqa: E402
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "status":
+        print(json.dumps(lib.status(), indent=1))
+        return 0
+    if len(argv) >= 2 and argv[1] == "sync":
+        # One compact line: the preflight hand-off parses
+        # this output whole.
+        print(json.dumps(lib.sync()))
+        return 0
+    print(json.dumps({"error": "usage: conversation-channel "
+                               "status | sync"}))
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

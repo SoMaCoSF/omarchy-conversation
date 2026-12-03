@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -721,7 +722,7 @@ class TestManifestDoors(unittest.TestCase):
     def test_version_kinds_and_entry_points(self):
         m = self.manifest()
         self.assertEqual(m["id"], "somacomarchy.conversation")
-        self.assertEqual(m["version"], "0.4.11")
+        self.assertEqual(m["version"], "0.4.12")
         self.assertEqual(m["kinds"], ["service", "bar-widget", "panel"])
         self.assertEqual(m["entryPoints"]["barWidget"], "BarWidget.qml")
         self.assertEqual(m["entryPoints"]["panel"], "Panel.qml")
@@ -1157,6 +1158,97 @@ class TwoModelUsageConversation(UsageConversation):
         UsageConversation.do_POST(self)
 
 
+class BrowserFollowupUsageConversation(UsageConversation):
+    """UsageConversation scripted for a browser-lane turn:
+    the first ask answers with one act-class tool call (an
+    `open`, in the chat-proposal fence) and reports the
+    first usage; the follow-up round — recognised by the
+    lane's own feedback line in its messages — answers
+    plainly and reports a DISTINCT second usage. A turn
+    whose follow-up spend is dropped folds only the first
+    pair; the fixture below pins the sum."""
+
+    first_usage = {"prompt_tokens": 700,
+                   "completion_tokens": 300,
+                   "total_tokens": 1000}
+    followup_usage = {"prompt_tokens": 200,
+                      "completion_tokens": 100,
+                      "total_tokens": 300}
+    first_text = ("Driving the fixture.\n```chat-proposal\n"
+                  + json.dumps({"kind": "open",
+                                "payload": {"url":
+                                            "http://fixture/"}})
+                  + "\n```")
+    followup_text = "follow-up answer"
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        FakeTessera.bodies.append(body)
+        contents = [m.get("content") or ""
+                    for m in body.get("messages") or []]
+        followup = any("Tool results from the browser lane"
+                       in c for c in contents)
+        usage = dict(self.followup_usage if followup
+                     else self.first_usage)
+        text = self.followup_text if followup else self.first_text
+        if not body.get("stream"):
+            self._send_json({
+                "choices": [{"message": {"content": text},
+                             "finish_reason": "stop"}],
+                "usage": usage})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        chunk = {"choices": [{"delta": {"content": text},
+                              "finish_reason": None}]}
+        self.wfile.write(("data: " + json.dumps(chunk)
+                          + "\n\n").encode("utf-8"))
+        usage_chunk = {"choices": [{"delta": {},
+                                    "finish_reason": "stop"}],
+                       "usage": usage}
+        self.wfile.write(("data: " + json.dumps(usage_chunk)
+                          + "\n\n").encode("utf-8"))
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+def make_browser_stub():
+    """A stub browser lane for the follow-up fixture: present,
+    one act-class dispatch that succeeds and receipts a tool
+    record, extraction over the chat-proposal fence. It stands
+    in for browserlib at the ask's own import seam (the real
+    lane's end-to-end is graded in test_browser_lane.py)."""
+    stub = types.ModuleType("browserlib")
+    stub.session_key = lambda: "default"
+    stub.lane_status = lambda key=None: {
+        "present": True, "source": "fixture stub",
+        "reason": None}
+    stub.broker_state = lambda key: {
+        "sessionUuid": "559efef5-d8cd-8000-8200-0341203e5c3f"}
+
+    def extract_tool_calls(reply, reg=None):
+        marker = "```chat-proposal\n"
+        if marker not in reply:
+            return [], []
+        payload = reply.split(marker, 1)[1].split("```", 1)[0]
+        call = json.loads(payload)
+        return [{"kind": call["kind"], "risk": "act",
+                 "payload": call.get("payload") or {}}], []
+
+    stub.extract_tool_calls = extract_tool_calls
+    stub.dispatch = lambda key, kind, payload, turn=None, \
+        via=None: ({"ok": True, "tool": kind,
+                    "result": {"echo": payload}},
+                   {"id": "tool-fixture-1"})
+    stub.receipt_adapter_refusal = \
+        lambda tool, reason, parent, turn: {"id": "tool-fixture-x"}
+    stub._summarize_outcome = \
+        lambda outcome: outcome.get("result") or {}
+    return stub
+
+
 # The fixture seam verbs: the decide stub routes an explicit
 # "draw:" address prefix to the (short-id) draw surface and
 # everything else to conversation, through the ask's own env
@@ -1175,6 +1267,12 @@ if prompt.startswith("draw:"):
                       "backend": "rule:explicit-address",
                       "cached": False,
                       "prompt": prompt[len("draw:"):].strip()}))
+elif prompt.startswith("browser-host:"):
+    print(json.dumps({"choice": "browser-host",
+                      "decider": "rule",
+                      "backend": "rule:explicit-address",
+                      "cached": False,
+                      "prompt": prompt[len("browser-host:"):].strip()}))
 else:
     print(json.dumps({"choice": "conversation", "decider": "rule",
                       "backend": "rule:explicit-address",
@@ -1566,6 +1664,73 @@ class TestInfomarchyTwoModels(InfomarchyCase):
                          150)
         self.assertEqual(models["fake-model-2"]["lifetimeTokens"],
                          150)
+
+
+class TestInfomarchyBrowserFollowup(InfomarchyCase):
+    """The browser-lane follow-up round folds too (v0.4.12):
+    a browser-host turn's second model round is part of that
+    turn's spend — the founder's rule that the token record
+    is kept by model for the whole ask surface. The stub
+    lane (make_browser_stub, at the ask's browserlib import
+    seam) dispatches the first reply's act call, so the
+    lane runs its follow-up round; the scripted lane
+    reports 700/300 on the first ask and 200/100 on the
+    follow-up, and the surface's projection must fold the
+    SUM (900/400, 1300 total) as ONE turn (one prompt
+    counted), keyed by the turn's card model."""
+
+    handler = BrowserFollowupUsageConversation
+
+    def setUp(self):
+        super().setUp()
+        self._real_browserlib = sys.modules.get("browserlib")
+        sys.modules["browserlib"] = make_browser_stub()
+
+        def restore():
+            if self._real_browserlib is None:
+                sys.modules.pop("browserlib", None)
+            else:
+                sys.modules["browserlib"] = self._real_browserlib
+        self.addCleanup(restore)
+
+    def test_followup_round_usage_folds_summed(self):
+        rc, events = self.run_main(
+            "browser-host: drive the fixture page")
+        self.assertEqual(rc, 0)
+        done = events[-1]
+        self.assertEqual(done["event"], "done")
+        self.assertEqual(done["surface"], "browser-host")
+        # The turn ran both rounds: the final reply is the
+        # follow-up round's, and two POSTs reached the lane.
+        self.assertEqual(done["reply"], "follow-up answer")
+        self.assertEqual(len(FakeTessera.bodies), 2)
+        # The done event carries the turn total, in the
+        # lane's own usage shape.
+        self.assertEqual(done["usage"], {
+            "prompt_tokens": 900, "completion_tokens": 400,
+            "total_tokens": 1300})
+        receipt = done["infomarchy"]
+        self.assertTrue(receipt["written"], receipt)
+        self.assertEqual(receipt["model"], "fake-model-1")
+        self.assertEqual(receipt["inputTokens"], 900)
+        self.assertEqual(receipt["outputTokens"], 400)
+        self.assertEqual(receipt["file"],
+                         self.usage_path("browser-host"))
+
+        proj = self.projection("browser-host")
+        self.assertEqual(proj["totalPrompts"], 1)
+        self.assertEqual(proj["todayTotalTokens"], 1300)
+        self.assertEqual(proj["todayTokensByModel"],
+                         {"fake-model-1": 1300})
+        self.assertEqual(proj["modelUsage"], {"fake-model-1": {
+            "inputTokens": 900, "outputTokens": 400,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0}})
+        # The receipt rides the persisted ask record too, and
+        # the record keeps both rounds' replies.
+        record = self.ask_records()[-1]
+        self.assertEqual(record["body"]["infomarchy"], receipt)
+        self.assertEqual(len(record["body"]["laneReplies"]), 2)
 
 
 if __name__ == "__main__":

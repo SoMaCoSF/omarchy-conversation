@@ -262,6 +262,31 @@ def _usage_count(usage, *keys):
     return None
 
 
+def _accumulate_usage(total, extra):
+    """Sum one round's usage into a turn's accumulated usage,
+    in the lane's own usage shape: the keys the lane reports
+    are the keys kept, numeric counts add, and a round that
+    reports no usage (or no count for a key) contributes
+    nothing for it — never an invented number. Returns the
+    summed dict, or the one dict that exists when the other
+    side reported nothing."""
+    if not isinstance(extra, dict):
+        return total
+    if not isinstance(total, dict):
+        return dict(extra)
+    summed = dict(total)
+    for key, value in extra.items():
+        if isinstance(value, (int, float)) and value >= 0:
+            current = summed.get(key)
+            if isinstance(current, (int, float)):
+                summed[key] = current + value
+            else:
+                summed[key] = value
+        elif key not in summed:
+            summed[key] = value
+    return summed
+
+
 def record_infomarchy_usage(model, usage, budget=None,
                             surface="conversation"):
     """Fold one completed ask into the surface's tracker
@@ -1080,7 +1105,7 @@ def _lane_session_uuid(bl, key):
 
 
 def run_browser_lane(first_reply, reg, turn_id, port, model,
-                     messages, effective, capacity):
+                     messages, effective, capacity, first_usage=None):
     """The browser tool lane in the loop (SOM-DOC-11049):
     one browser-host turn's tool work.
 
@@ -1099,8 +1124,15 @@ def run_browser_lane(first_reply, reg, turn_id, port, model,
     grades absent dispatches nothing: every proposed call
     is refused in the adapter, with the reason receipted.
 
+    The turn's token spend is the whole turn's: the first
+    ask's usage (first_usage) plus every follow-up round's,
+    summed in the lane's own usage shape by
+    _accumulate_usage — a round reporting no usage adds
+    nothing, and the by-model key stays the turn's card
+    model, since every round rides the same lane and card.
+
     Returns (final_reply, sensitive_cards, tool_record_ids,
-    lane_replies|None)."""
+    lane_replies|None, total_usage)."""
     import browserlib as bl
     try:
         key = bl.session_key()
@@ -1108,7 +1140,7 @@ def run_browser_lane(first_reply, reg, turn_id, port, model,
         record = bl.receipt_adapter_refusal(
             "(lane)", "session key refused — %s" % exc, None,
             turn_id)
-        return first_reply, [], [record["id"]], None
+        return first_reply, [], [record["id"]], None, first_usage
     lane = bl.lane_status(key)
     present = bool(lane.get("present"))
     reply = first_reply
@@ -1116,6 +1148,7 @@ def run_browser_lane(first_reply, reg, turn_id, port, model,
     cards = []
     tool_ids = []
     rounds = 0
+    total_usage = first_usage
 
     def refusal_parent():
         # A refusal's parent is the browser session's UUID
@@ -1211,12 +1244,16 @@ def run_browser_lane(first_reply, reg, turn_id, port, model,
                 break
         except (OSError, http.client.HTTPException):
             break
+        # This round's spend is the turn's spend: fold its
+        # usage into the turn total the caller records, even
+        # when the round's reply itself is empty.
+        total_usage = _accumulate_usage(total_usage, _usage2)
         if not reply2:
             break
         reply = reply2
         replies.append(reply2)
     return reply, cards, tool_ids, (replies if len(replies) > 1
-                                    else None)
+                                    else None), total_usage
 
 
 def main(argv):
@@ -1375,19 +1412,23 @@ def main(argv):
         # dispatch in the loop (receipted as tool records);
         # the turn's proposals are its sensitive calls,
         # riding as approval cards for the person's tap.
-        reply, proposals, tool_calls, lane_replies = \
+        reply, proposals, tool_calls, lane_replies, usage = \
             run_browser_lane(reply, reg, turn_id, port, model,
-                             messages, effective, capacity)
+                             messages, effective, capacity,
+                             first_usage=usage)
     else:
         proposals = lib.extract_proposals(
             reply, reg.get("proposalKinds") or [],
             reg.get("_root") or lib.plugin_dir())
 
     # The Infomarchy tie-in (SOM-DOC-11071, phase 4): the
-    # completed ask's lane usage folds into this surface's
-    # tracker projection; the receipt rides the ask record
-    # and the done event, and a skip or a failed write never
-    # fails the ask.
+    # completed turn's lane usage folds into this surface's
+    # tracker projection — for a browser-lane turn, `usage`
+    # here is the turn total run_browser_lane accumulated
+    # across the first ask and its follow-up round, so the
+    # follow-up's spend is recorded, not dropped. The
+    # receipt rides the ask record and the done event, and
+    # a skip or a failed write never fails the ask.
     infomarchy = record_infomarchy_usage(model, usage, budget,
                                          surface)
     append_record(model, prompt, reply, surface=surface,

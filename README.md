@@ -102,7 +102,7 @@ Same serving contract as the Tessera panel, unchanged:
 
 The panel is a capability seat (v0.2.0, SOM-DOC-11031): tabs
 carry capabilities, each declaring its own controls, its own
-imbuuid-mem records, and its slice of the panel state. Four
+imbuuid-mem records, and its slice of the panel state. Five
 tabs today:
 
 - **Chat** — the talk surface below. Its head carries the
@@ -117,6 +117,15 @@ tabs today:
   loaded model is text-only: a capture is your artifact and
   its record, never something the model is shown. Attaching
   a capture to an ask waits for a vision-capable serve.
+- **Browser** (v0.4.9) — the output browser: the model's
+  browser work, made visible. The browser lane receipts
+  every act into the shared log as a tool record; this tab
+  renders the most recent session's acts in order — each
+  with its tool, its gate mark for the sensitive pair
+  (submit, fill_credentials), its verdict and a one-line
+  outcome; screenshots as pictures, read text as text with
+  its bound stated. Read-only: nothing in the tab drives
+  the browser. With no session yet it says so, plainly.
 - **State** (v0.3.0) — the panel's own truth, rendered from
   its own verbs: identity and version, the update standing
   (below), the serve health it depends on, the state

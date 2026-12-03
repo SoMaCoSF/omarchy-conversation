@@ -1454,3 +1454,145 @@ mem-integration tests and the sibling-dependent classes —
 they run in the super-tree). The fleet index row
 (somacomarchy-plugins) moves to 0.4.8 in the same act —
 WITNESS's act, not this build's.
+
+## v0.4.9 — the output browser: the model's browser work, made visible (2026-12-03)
+
+The browser lane (v0.4.6) receipts every act into the shared
+log as a `tool` record — and until this build those records
+were the only place the work existed. The operator had no
+surface where the model's browser work could be WATCHED:
+pages opened, text read, screenshots taken lived only as
+JSONL. Founder order (2026-12-03): "and we need the output
+browser for them as well" — them being the models working
+through the Tessera harness. This build is the watching
+surface. The lane itself is untouched: no broker change, no
+wire change, no new act. The view consumes records.
+
+### The consumption shape
+
+```mermaid
+flowchart LR
+  LOG["shared log mem.jsonl<br/>kind:tool records<br/>(toolSurface browser-host)"] --> PROBE["bin/conversation-probe<br/>browserView block"]
+  PROBE --> QML["Probe.qml<br/>browserActs + session fields"]
+  QML --> TAB["Panel.qml Browser tab<br/>acts in order, images inline"]
+  CAP["state dir / captures/<br/>screenshot PNGs"] -. "the record names the file;<br/>the probe joins the path" .-> TAB
+```
+
+- **Session, from the records' own parenting.** A browser
+  session is the broker session's UUID: every dispatched
+  call parents to it (`body.parent`). A call refused in
+  the adapter before any session existed parents to its
+  TURN id (`via: "adapter"`) and belongs to no session —
+  the view does not invent one for it. The probe's jq pass
+  takes the parent of the NEWEST session-parented tool
+  record as the current session and renders that session's
+  acts in log order; `sessions` counts the distinct
+  session parents in the window so an older session's
+  existence is stated, not hidden.
+- **The window is named.** The probe reads the log's last
+  2,000 lines (the thread read's own discipline, bounded
+  like it). When the log runs longer, the block carries
+  `windowBounded: true` and the tab says the session is
+  read from a bounded window of the log — a session whose
+  early acts fell outside the window shows its in-window
+  acts, and the bound is on the face.
+- **Each act, as itself.** `tool` (the closed eight),
+  `gated` (the TOOL_SPEC sensitive pair — submit and
+  fill_credentials — marked GATED on the row), `verdict`
+  (ok / refused at the approval gate / refused-adapter /
+  error), and a one-line `headline` composed from the
+  record's own outcome: the opened URL and title, the read
+  text's true length, the click/type targets (fill text
+  and credential values never cross the seam — the lane's
+  records carry selectors only, and the view shows what
+  the record carries), the gate's refusal reason, the
+  adapter's refusal words, the error's words. Reasons are
+  capped at 200 chars in the probe.
+- **Screenshots are pictures.** A screenshot outcome's
+  `capture` names the file the broker saved under the
+  conversation state dir's `captures/`; the lane stripped
+  the base64 from the record, so the file is the only
+  image there is. The probe joins the path (the record's
+  named file only — the panel constructs no path), and the
+  tab shows it inline in the forma 0.4.5 discipline:
+  `file://` source with a per-act cache-bust (`?act=<record
+  id>`, cache off), an unloadable image falling back to a
+  line naming the file. Read text shows as text with the
+  record's own bound: the lane caps the stored text at
+  2,000 chars and states the page's true length beside it
+  (`textChars`); when the two differ the tab says how much
+  of the whole it is showing.
+- **Read-only by construction.** The tab's face states it,
+  gloss first: what this surface is (the model's browser
+  work, made visible) is its premise line, and watching is
+  all it does — the section carries no button, no process,
+  no click handler; a suite test pins that. Driving stays
+  the model's gated acts through the harness, approved in
+  the Chat tab.
+- **No session, no dressing.** With no session-parented
+  record in the window the tab shows the empty state in
+  the brief's words: "no browser session yet — the lane
+  stands when the model first drives it".
+
+### Fixtures and proof
+
+- `tests/test_browser_view.py` (12 tests): the probe's
+  assembly over hand-built logs in the lane's grammar — a
+  pre-session adapter refusal (belongs to no session), an
+  older session, then the current session carrying an
+  open, a bounded read_text, a screenshot, a gate-refused
+  submit, an approved gated fill_credentials (selectors
+  only), an in-session adapter refusal and an error: the
+  session chosen is the newest, the acts stand in order,
+  verdicts and headlines exact, the capture path joined by
+  the probe; the empty blocks for a turn-only log and for
+  no log at all; the face's structural pins (tab, read-only
+  section, empty-state words, image discipline).
+- `tests/qml_browser_view_check.py` +
+  `tests/test_browser_view_qml.py`: the rig render — a
+  fixture state whose screenshot PNG is painted by Qt
+  itself, the REAL probe run against it, Panel.qml loaded
+  under the fleet qml-rig, the probe's own output fed
+  through the panel Probe's `apply()`, the Browser tab
+  seated: the session line names the session, the acts
+  repeater counts 4 in order, and the screenshot delegate's
+  Image reaches **Ready** with the per-act cache-bust
+  riding its source. A second pass over an empty log shows
+  the empty state standing and zero acts. The check caught
+  two real defects on its first runs: a component-lifetime
+  bug in the check itself, and a binding in the tab that
+  read a field off a null record (bindings evaluate while
+  invisible) — fixed in the panel.
+- The fleet QML load gate stays green over the edited
+  surfaces.
+
+### Where the records were insufficient (named)
+
+- **Pre-session adapter refusals are invisible here.** A
+  call the adapter refused before a session existed (bad
+  args, no broker) parents to its turn, and the session
+  view cannot show it without inventing a session. It
+  remains visible where it belongs: the turn's own thread
+  record. The view states sessions by count, so the
+  operator knows other browser records exist in the log.
+- **No per-act duration.** The records carry one timestamp
+  per act and no elapsed time; the view shows the stamp
+  and does not fabricate a duration.
+- **A screenshot whose file was cleaned** shows the
+  fallback line naming the file — the record outlives its
+  capture by design of the log; the view says the file,
+  never a placeholder image.
+
+### Honest remainders
+
+- Rendering on the founder's box remains the acceptance
+  grade; the rig proves the view renders the records, the
+  box proves it renders HIS sessions.
+- The view rides the probe's existing poll (the panel's
+  Refresh cadence): a session's acts appear as the probe
+  re-reads the log, not the instant the broker receipts
+  them. For a watching surface that is the honest grain;
+  a push channel is a different build and was not ordered.
+
+**Ship:** (filled at push time — see the commit on
+SoMaCoSF/omarchy-conversation main.)

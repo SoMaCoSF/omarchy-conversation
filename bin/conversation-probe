@@ -32,6 +32,15 @@
 #   - channel: the Witness update loop's standing from
 #     bin/conversation-channel status (SOM-DOC-11064) — the
 #     pending instruction ids the panel's Sync press acts on.
+#   - browserView: the output browser's feed (v0.4.9) — the
+#     most recent browser session's acts, read from the
+#     lane's own tool records in the shared log (kind "tool",
+#     toolSurface "browser-host"). A record belongs to a
+#     session when its parent is the session's UUID; a call
+#     refused in the adapter before any session existed
+#     parents to its turn instead and belongs to no session.
+#     The view is assembled here, from the records — the
+#     panel renders it and invents nothing.
 # The QML never invents state: a field this script could not read
 # stays null/empty and the panel says so.
 #
@@ -206,6 +215,109 @@ if [[ -x $here/conversation-channel ]]; then
   fi
 fi
 
+# The output browser's feed (v0.4.9): the most recent
+# browser session's acts, from the lane's tool records.
+# Each act is reduced to its display shape here — the tool,
+# the gate mark (the closed sensitive pair, mirrored from
+# browserlib.TOOL_SPEC's classes), the verdict, a one-line
+# headline of the outcome, the read-text block for read_text
+# acts (the record's own bound: the summarized text and its
+# true length), and the capture's path for screenshot acts
+# (the record names the file; this pass joins it to the
+# captures dir it lives in — the panel never builds a path).
+# A wider tail than the thread's: a session's acts can
+# outnumber the thread's window, and the block says when
+# even this window was bounded.
+browser_view='{"present":false,"session":null,"sessions":0,"acts":[],"windowBounded":false}'
+if [[ -f $mem_file ]]; then
+  browser_view="$(tail -n 2000 "$mem_file" 2>/dev/null \
+    | jq -R 'fromjson? // empty' \
+    | jq -s --arg capdir "$conv_dir/captures" \
+            --argjson total "${mem_count:-0}" '
+      def istool: .kind == "tool"
+        and ((.body.toolSurface // "") == "browser-host");
+      def sessparent: (.body.parent // null) as $p
+        | if $p == null then null
+          elif $p == (.body.turn // null) then null
+          else $p end;
+      def actview:
+        . as $rec | ($rec.body // {}) as $b
+        | ($b.outcome // {}) as $o | ($o.result // {}) as $r
+        | ($b.args // {}) as $a
+        | {id: $rec.id, ts: $rec.ts,
+           tool: ($b.tool // "?"), via: ($b.via // null),
+           gated: (["submit", "fill_credentials"]
+                   | index($b.tool) != null),
+           verdict: (if $o.adapterRefusal then "refused-adapter"
+                     elif $o.refused then "refused"
+                     elif $o.ok then "ok" else "error" end),
+           headline:
+             (if $o.adapterRefusal then
+                "refused in the adapter — "
+                + ($o.adapterRefusal | tostring | .[:200])
+              elif $o.refused then
+                "refused at the approval gate — "
+                + (($o.receipt.reason // "no reason recorded")
+                   | tostring)
+              elif ($o.ok | not) then
+                "error — " + (($o.error // "no error recorded")
+                              | tostring | .[:200])
+              elif $b.tool == "open" then
+                "opened " + ($r.url // $a.url // "?")
+                + (if $r.title then " — " + ($r.title | .[:120])
+                   else "" end)
+              elif $b.tool == "read_text" then
+                "read " + (($r.textChars
+                            // (($r.text // "") | length))
+                           | tostring) + " chars of page text"
+              elif $b.tool == "click" then
+                "clicked " + ($a.selector // "?")
+                + (if $r.url then " → " + $r.url else "" end)
+              elif $b.tool == "type" then
+                "typed " + (($r.chars // 0) | tostring)
+                + " chars into " + ($a.selector // "?")
+              elif $b.tool == "eval" then
+                "eval — " + (($a.expression // "") | .[:80])
+              elif $b.tool == "screenshot" then
+                "screenshot — " + ($o.capture // "not saved")
+                + (if $r.byte_len then
+                     " (" + ($r.byte_len | tostring) + " bytes)"
+                   else "" end)
+              elif $b.tool == "submit" then
+                "submitted via " + ($a.selector // "?")
+                + (if $r.url then " → " + $r.url else "" end)
+              elif $b.tool == "fill_credentials" then
+                "filled credentials into "
+                + ($a.username_selector // "?") + " / "
+                + ($a.password_selector // "?")
+              else ($b.tool // "?") + " — ok" end),
+           text: (if $b.tool == "read_text" and ($o.ok // false)
+                  then {text: ($r.text // ""),
+                        textChars: ($r.textChars
+                                    // (($r.text // "") | length)),
+                        shownChars: (($r.text // "") | length)}
+                  else null end),
+           capture: (if $o.capture
+                     then {name: $o.capture,
+                           path: ($capdir + "/" + $o.capture)}
+                     else null end)};
+      ([.[] | select(istool)]) as $tools
+      | ([.[] | select(istool) | sessparent | select(. != null)])
+        as $parents
+      | (if ($parents | length) > 0 then $parents[-1]
+         else null end) as $session
+      | {present: ($session != null),
+         session: $session,
+         sessions: ($parents | unique | length),
+         windowBounded: ($total > 2000),
+         acts: (if $session == null then []
+                else [$tools[]
+                      | select(sessparent == $session)
+                      | actview] end)}' \
+    2>/dev/null || echo "$browser_view")"
+  [[ -n $browser_view ]] || browser_view='{"present":false,"session":null,"sessions":0,"acts":[],"windowBounded":false}'
+fi
+
 jq -n \
   --argjson port "${port:-8080}" \
   --argjson up "$up" \
@@ -218,6 +330,7 @@ jq -n \
   --argjson browser "$browser" \
   --argjson lane "$lane" \
   --argjson channel "$channel" \
+  --argjson browserView "$browser_view" \
   '{server: {up: $up, port: $port, models: $models},
     settings: $settings,
     thread: $thread,
@@ -226,4 +339,5 @@ jq -n \
     surface: $surfaceState,
     browser: $browser,
     lane: $lane,
-    channel: $channel}'
+    channel: $channel,
+    browserView: $browserView}'

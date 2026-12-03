@@ -68,6 +68,19 @@ import qs.Commons
 // under the reply, and a card's Run tap — the person's act,
 // never the model's — executes through
 // bin/conversation-proposal for this surface's own kinds.
+//
+// The Browser tab (v0.4.9) is the output browser: the
+// model's browser work, made visible. The browser lane
+// (v0.4.6) receipts every act into the shared log as a
+// tool record; until this tab those records were the only
+// place the work existed. The probe assembles the most
+// recent session's acts (its browserView block) and this
+// tab renders them in order — screenshots as pictures,
+// read text as text, gated acts marked, refusals and gate
+// events as themselves. The tab is read-only by
+// construction: it holds no control that sends a browser
+// act. Driving stays the model's gated acts through the
+// harness, approved in the Chat tab.
 Item {
   id: root
 
@@ -535,6 +548,7 @@ Item {
 
   Probe {
     id: probe
+    objectName: "probe"
     intervalSec: 15
     onStatusChanged: root.applySettings()
   }
@@ -814,6 +828,12 @@ Item {
               text: "Capture"
               font.bold: root.activeTab === "capture"
               onClicked: root.selectTab("capture")
+            }
+
+            Button {
+              text: "Browser"
+              font.bold: root.activeTab === "browser"
+              onClicked: root.selectTab("browser")
             }
 
             Button {
@@ -1585,6 +1605,267 @@ Item {
               }
             }
           } // end Capture tab
+
+          // ---- Browser tab (v0.4.9): the output browser. ----
+          // The model's browser work, made visible: the most
+          // recent browser session's acts, in order, from the
+          // lane's own tool records (the probe's browserView
+          // block). Read-only — no control in this section
+          // sends a browser act; driving stays the model's
+          // gated acts through the harness.
+          ColumnLayout {
+            Layout.fillWidth: true
+            visible: root.activeTab === "browser"
+            spacing: Style.space(10)
+
+            // The premise, gloss first.
+            Text {
+              Layout.fillWidth: true
+              text: "The model's browser work, made visible: every act the box agent "
+                + "drove through the browser lane, in order, from the lane's own "
+                + "records. Watching only — nothing here drives the browser; the "
+                + "model's gated acts stay gated, approved in the Chat tab."
+              color: Color.foreground
+              font.pixelSize: Style.font.body
+              wrapMode: Text.Wrap
+            }
+
+            // The honest empty state: no session, no demo.
+            Text {
+              objectName: "browserEmptyState"
+              Layout.fillWidth: true
+              visible: !probe.browserSessionPresent
+              text: "no browser session yet — the lane stands when the model first drives it"
+              color: Qt.darker(Color.foreground, 1.5)
+              font.pixelSize: Style.font.body
+              wrapMode: Text.Wrap
+            }
+
+            // The session this view is watching.
+            Text {
+              objectName: "browserSessionLine"
+              Layout.fillWidth: true
+              visible: probe.browserSessionPresent
+              text: "session " + probe.browserSessionId
+                + " · " + probe.browserActs.length + " acts"
+                + (probe.browserSessionCount > 1
+                    ? " · most recent of " + probe.browserSessionCount
+                      + " sessions"
+                    : "")
+              color: Color.foreground
+              font.pixelSize: Style.font.body
+              wrapMode: Text.Wrap
+            }
+
+            Text {
+              Layout.fillWidth: true
+              visible: probe.browserSessionPresent
+                && probe.browserWindowBounded
+              text: "The read window is bounded — this session's earliest acts may precede it."
+              color: Qt.darker(Color.foreground, 1.5)
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            ColumnLayout {
+              objectName: "browserActsList"
+              Layout.fillWidth: true
+              visible: probe.browserSessionPresent
+              spacing: Style.space(10)
+
+              Repeater {
+                model: probe.browserActs
+
+                delegate: ColumnLayout {
+                  required property var modelData
+                  required property int index
+                  Layout.fillWidth: true
+                  spacing: Style.space(4)
+
+                  property bool shotError: false
+
+                  function verdictWord() {
+                    switch (String(modelData.verdict || "")) {
+                      case "ok": return "ok"
+                      case "refused": return "refused at the gate"
+                      case "refused-adapter":
+                        return "refused in the adapter"
+                      default: return "error"
+                    }
+                  }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(8)
+
+                    Text {
+                      text: (index + 1) + "."
+                      color: Qt.darker(Color.foreground, 1.6)
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    Text {
+                      text: String(modelData.tool || "?")
+                      color: Color.foreground
+                      font.pixelSize: Style.font.body
+                      font.bold: true
+                    }
+
+                    // The gate mark: the closed sensitive
+                    // pair (submit, fill_credentials) — the
+                    // acts that ride the approval gate.
+                    Rectangle {
+                      visible: !!modelData.gated
+                      color: "transparent"
+                      border.color: "#d08770"
+                      border.width: 1
+                      radius: 3
+                      implicitWidth: gatedLabel.implicitWidth + 8
+                      implicitHeight: gatedLabel.implicitHeight + 2
+
+                      Text {
+                        id: gatedLabel
+                        anchors.centerIn: parent
+                        text: "GATED"
+                        color: "#d08770"
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                      }
+                    }
+
+                    Text {
+                      text: verdictWord()
+                      color: String(modelData.verdict || "") === "ok"
+                        ? Qt.darker(Color.foreground, 1.5) : "#c0392b"
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Text {
+                      text: String(modelData.ts || "")
+                      color: Qt.darker(Color.foreground, 1.6)
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+
+                  // The act's outcome, in one line.
+                  Text {
+                    Layout.fillWidth: true
+                    text: String(modelData.headline || "")
+                    color: Color.foreground
+                    font.pixelSize: Style.font.body
+                    wrapMode: Text.Wrap
+                  }
+
+                  // Read text, as text: the record's own
+                  // summarized text, with the surface's
+                  // bound stated when the record's true
+                  // length runs past what it carries.
+                  ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: !!modelData.text
+                    spacing: Style.space(4)
+
+                    Rectangle {
+                      Layout.fillWidth: true
+                      Layout.preferredHeight: 132
+                      color: "transparent"
+                      border.color: Qt.darker(Color.foreground, 2.2)
+                      border.width: 1
+                      radius: 3
+
+                      TextEdit {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        text: modelData.text
+                          ? String(modelData.text.text || "") : ""
+                        readOnly: true
+                        selectByMouse: true
+                        color: Color.foreground
+                        font.pixelSize: Style.font.body
+                        wrapMode: TextEdit.Wrap
+                      }
+                    }
+
+                    Text {
+                      Layout.fillWidth: true
+                      visible: !!modelData.text
+                        && Number(modelData.text.textChars || 0)
+                           > Number(modelData.text.shownChars || 0)
+                      text: modelData.text
+                        ? "showing the first "
+                          + Number(modelData.text.shownChars || 0)
+                          + " of " + Number(modelData.text.textChars || 0)
+                          + " chars — the record's own bound"
+                        : ""
+                      color: Qt.darker(Color.foreground, 1.5)
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.Wrap
+                    }
+                  }
+
+                  // A screenshot, as a picture: the file the
+                  // record names (the probe joined it to its
+                  // path), cache-busted per act by the
+                  // record's own id, so a new screenshot can
+                  // never show the previous one. A file that
+                  // will not load falls back to naming it.
+                  ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: !!modelData.capture
+                    spacing: Style.space(4)
+
+                    Rectangle {
+                      Layout.fillWidth: true
+                      Layout.preferredHeight: 320
+                      color: "#0b0e0d"
+                      radius: 3
+                      visible: !shotError
+
+                      Image {
+                        objectName: "browserShotImage"
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        source: modelData.capture
+                          ? "file://" + String(modelData.capture.path)
+                            + "?act=" + String(modelData.id)
+                          : ""
+                        fillMode: Image.PreserveAspectFit
+                        cache: false
+                        asynchronous: true
+                        onStatusChanged: {
+                          if (status === Image.Error)
+                            shotError = true
+                        }
+                      }
+                    }
+
+                    Text {
+                      Layout.fillWidth: true
+                      visible: !shotError
+                      text: modelData.capture
+                        ? String(modelData.capture.name) : ""
+                      color: Qt.darker(Color.foreground, 1.5)
+                      font.pixelSize: Style.font.caption
+                      font.family: "monospace"
+                    }
+
+                    Text {
+                      Layout.fillWidth: true
+                      visible: shotError
+                      text: "the screenshot file could not be loaded — "
+                        + (modelData.capture
+                            ? String(modelData.capture.path) : "")
+                      color: "#c0392b"
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.Wrap
+                    }
+                  }
+                }
+              }
+            }
+          } // end Browser tab
 
           // ---- State tab (v0.3.0, SOM-DOC-11038; ST1–ST5). ----
           ColumnLayout {

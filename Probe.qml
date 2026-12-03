@@ -166,6 +166,25 @@ Item {
   readonly property string channelReason: channel && channel.reason
     ? String(channel.reason) : ""
 
+  // The output browser's feed (v0.4.9): the most recent
+  // browser session's acts, assembled by the probe from the
+  // lane's own tool records in the shared log — the session
+  // the Browser tab renders. `present` is false until a
+  // session exists; the tab's empty state says so, in the
+  // brief's words, and never dresses a demo as a session.
+  readonly property var browserView: status && status.browserView
+    ? status.browserView : null
+  readonly property bool browserSessionPresent: !!(
+    browserView && browserView.present)
+  readonly property string browserSessionId: browserView
+    && browserView.session ? String(browserView.session) : ""
+  readonly property int browserSessionCount: browserView
+    ? Number(browserView.sessions || 0) : 0
+  readonly property bool browserWindowBounded: !!(
+    browserView && browserView.windowBounded)
+  readonly property var browserActs: browserView
+    && Array.isArray(browserView.acts) ? browserView.acts : []
+
   // The crank's working state: the last sync's typed report
   // (bin/conversation-channel sync prints one JSON object)
   // and whether a sync or a lane check is in flight.

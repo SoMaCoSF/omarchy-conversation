@@ -74,6 +74,14 @@
     "key": "Ctrl+Shift+U",
     "scope": "panel"
    }
+  ],
+  "widgets": [
+   {
+    "gloss": "sessions open",
+    "id": "sessions",
+    "source": "instances:conversation",
+    "type": "count"
+   }
   ]
  },
  "decisionClasses": [

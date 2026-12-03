@@ -986,3 +986,17 @@ a conversation instance is displayed, contexts as qualifiers.
   (test_conformance 21, test_conversation 44, test_update
   20 — the baseline kept whole). Nothing else in the tree
   changed; the standalone panel is untouched.
+
+## v0.4.4 — a container widget declared (SOM-DOC-11054 §11, 2026-12-02)
+
+The registration gains one line of surface: a `widgets`
+array in its `container` section declaring the sessions
+count — `{id: "sessions", type: "count", source:
+"instances:conversation", gloss: "sessions open"}`. The
+container's header strip (container v0.3.0) renders it
+while this surface is displayed: the number of open
+conversation instances in the container's instance store,
+resolved by the container's probe through its existing
+paths. Nothing else changes — the panel, the adapter,
+the ask path and the suites are untouched, and the full
+suite stays green (85).

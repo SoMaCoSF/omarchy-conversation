@@ -28,6 +28,34 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
 BIN = os.path.join(PLUGIN, "bin")
 
+
+def find_mem_bin():
+    """The imbuuid-mem plugin's bin dir, for the integration
+    tests that run against the real mem plugin. Resolution:
+    $IMBUUID_MEM_BIN, then the fleet super-tree sibling
+    (../imbuuid-mem/bin). A standalone clone has neither: the
+    mem-integration tests then skip, stated, rather than fail
+    -- the plugin itself never hard-depends on mem, and the
+    absence cases are covered by the non-integration tests.
+    (Fresh-clone fix, v0.4.5: the sibling path was previously
+    hardcoded, so the suite only passed inside the super-tree
+    layout.)"""
+    cand = os.environ.get("IMBUUID_MEM_BIN")
+    if cand and os.path.isfile(os.path.join(cand, "memlib.py")):
+        return cand
+    sib = os.path.normpath(os.path.join(
+        PLUGIN, "..", "imbuuid-mem", "bin"))
+    if os.path.isfile(os.path.join(sib, "memlib.py")):
+        return sib
+    return None
+
+
+MEM_BIN = find_mem_bin()
+requires_mem = unittest.skipUnless(
+    MEM_BIN,
+    "imbuuid-mem checkout not present (standalone clone): the "
+    "mem-integration tests run in the fleet super-tree layout")
+
 _loader = importlib.machinery.SourceFileLoader(
     "conversation_ask", os.path.join(BIN, "conversation-ask"))
 _spec = importlib.util.spec_from_loader("conversation_ask", _loader)
@@ -405,6 +433,7 @@ class ScriptCase(unittest.TestCase):
         self.assertEqual(status["memCount"], 2)
 
 
+@requires_mem
 class TestMemContextIntegration(TestEndToEnd):
     """The imbuuid-mem integration (SOM-DOC-11009): when the mem
     plugin is present, each ask fetches a context block for the
@@ -416,8 +445,7 @@ class TestMemContextIntegration(TestEndToEnd):
         super().setUp()
         self.mem_dir = os.path.join(self.tmp.name, "imbuuid-mem")
         os.makedirs(self.mem_dir)
-        mem_bin = os.path.normpath(os.path.join(
-            PLUGIN, "..", "imbuuid-mem", "bin"))
+        mem_bin = MEM_BIN
         loader = importlib.machinery.SourceFileLoader(
             "memlib_integration", os.path.join(mem_bin, "memlib.py"))
         spec = importlib.util.spec_from_loader(
@@ -490,7 +518,7 @@ class TestManifestDoors(unittest.TestCase):
     def test_version_kinds_and_entry_points(self):
         m = self.manifest()
         self.assertEqual(m["id"], "somacomarchy.conversation")
-        self.assertEqual(m["version"], "0.4.3")
+        self.assertEqual(m["version"], "0.4.5")
         self.assertEqual(m["kinds"], ["service", "bar-widget", "panel"])
         self.assertEqual(m["entryPoints"]["barWidget"], "BarWidget.qml")
         self.assertEqual(m["entryPoints"]["panel"], "Panel.qml")
@@ -649,8 +677,8 @@ class TestCapture(unittest.TestCase):
         self.png_path = os.path.join(root, "fixture.png")
         with open(self.png_path, "wb") as fh:
             fh.write(make_png(7, 5))
-        mem_bin = os.path.normpath(os.path.join(
-            PLUGIN, "..", "imbuuid-mem", "bin"))
+        mem_bin = MEM_BIN or os.path.join(
+            root, "no-mem-bin")  # absent: capture degrades, stated
         self.base_env = dict(
             os.environ,
             CONVERSATION_STATE_DIR=self.conv_dir,
@@ -700,8 +728,7 @@ shutil.copyfile(os.environ["FAKE_PNG"], sys.argv[-1])
         return out
 
     def mem_records(self, kind="capture"):
-        mem_bin = os.path.normpath(os.path.join(
-            PLUGIN, "..", "imbuuid-mem", "bin"))
+        mem_bin = MEM_BIN
         loader = importlib.machinery.SourceFileLoader(
             "memlib_capture", os.path.join(mem_bin, "memlib.py"))
         spec = importlib.util.spec_from_loader("memlib_capture", loader)
@@ -719,6 +746,7 @@ shutil.copyfile(os.environ["FAKE_PNG"], sys.argv[-1])
             finally:
                 conn.close()
 
+    @requires_mem
     def test_capture_writes_file_and_record(self):
         self.install_omasnap_route()
         out = self.run_capture("capture", "fullscreen")
@@ -741,11 +769,11 @@ shutil.copyfile(os.environ["FAKE_PNG"], sys.argv[-1])
         self.assertEqual(body["captureKind"], "fullscreen")
         self.assertEqual((body["width"], body["height"]), (7, 5))
 
+    @requires_mem
     def test_capture_kind_registered_through_mem_kind(self):
         self.install_omasnap_route()
         self.run_capture("capture", "fullscreen")
-        mem_bin = os.path.normpath(os.path.join(
-            PLUGIN, "..", "imbuuid-mem", "bin"))
+        mem_bin = MEM_BIN
         env = dict(self.base_env)
         out = subprocess.run(
             [sys.executable, os.path.join(mem_bin, "mem-kind"), "list"],
@@ -794,6 +822,7 @@ shutil.copyfile(os.environ["FAKE_PNG"], sys.argv[-1])
         self.assertIn("cannot take a windows capture",
                       result["reason"])
 
+    @requires_mem
     def test_list_is_newest_first_with_records_linked(self):
         self.install_omasnap_route()
         first = json.loads(self.run_capture(

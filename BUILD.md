@@ -1000,3 +1000,32 @@ resolved by the container's probe through its existing
 paths. Nothing else changes — the panel, the adapter,
 the ask path and the suites are untouched, and the full
 suite stays green (85).
+
+## v0.4.5 — fresh-clone suite fix (2026-12-03)
+
+The v0.4.4 entry's "suite stays green" was a super-tree
+truth only. A fresh clone of the pushed repo failed
+11 of 85 (test_conversation 3 failures + 7 errors,
+test_update 1 failure), in two classes:
+
+- Fixture coupling (10): the mem-integration tests
+  hardcoded the dev super-tree sibling
+  (`../imbuuid-mem/bin/memlib.py` and the mem verbs).
+  Inside `~/workspace/omarchy-plugin/` that path resolves;
+  in a standalone clone it does not, and the capture
+  tests degraded silently (recordId None) while the
+  context tests errored on the missing file. The bins
+  themselves were never coupled — they locate mem by
+  env, then the installed-plugins layout. Fix, tests
+  only: a resolver ($IMBUUID_MEM_BIN, then the sibling)
+  and the dependent tests skip, stated, when no mem
+  checkout is present. In the super-tree layout the
+  full integration still runs against the real plugin.
+- Stale pin (1): the manifest version assertion still
+  read "0.4.3" after the v0.4.4 bump. The pin now rides
+  the bump ("0.4.5").
+
+Verified on the final bytes: working tree (sibling
+present, no skips) and a fresh clone of the pushed
+repo (mem-integration tests skipped, stated) both
+green.

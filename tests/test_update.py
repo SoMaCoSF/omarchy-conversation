@@ -21,6 +21,24 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
+
+
+def find_mem_bin():
+    """See test_conversation.find_mem_bin: $IMBUUID_MEM_BIN,
+    then the fleet super-tree sibling (../imbuuid-mem/bin);
+    None in a standalone clone, where the one mem-present
+    test skips, stated (v0.4.5 fresh-clone fix)."""
+    cand = os.environ.get("IMBUUID_MEM_BIN")
+    if cand and os.path.isfile(os.path.join(cand, "memlib.py")):
+        return cand
+    sib = os.path.normpath(os.path.join(
+        PLUGIN, "..", "imbuuid-mem", "bin"))
+    if os.path.isfile(os.path.join(sib, "memlib.py")):
+        return sib
+    return None
+
+
+MEM_BIN = find_mem_bin()
 BIN = os.path.join(PLUGIN, "bin")
 PLUGIN_ID = "somacomarchy.conversation"
 
@@ -371,9 +389,12 @@ class TestStatusVerb(UpdateCase):
         self.assertTrue(verdicts[0]["line"].startswith(
             "verdict: updated plugin"))  # newest first
 
+    @unittest.skipUnless(
+        MEM_BIN,
+        "imbuuid-mem checkout not present (standalone clone): "
+        "the mem-present test runs in the fleet super-tree layout")
     def test_mem_counts_when_present(self):
-        mem_bin = os.path.normpath(os.path.join(
-            PLUGIN, "..", "imbuuid-mem", "bin"))
+        mem_bin = MEM_BIN
         mem_state = os.path.join(self.tmp.name, "mem-state")
         os.makedirs(mem_state)
         loader_env = dict(os.environ,

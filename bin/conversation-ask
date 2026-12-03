@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+# somacomarchy.conversation ask: one thread-aware question to the
+# running Tessera server's model.
+#
+# The split this plugin exists for (founder directive, 2026-12-02):
+# the Tessera panel is the installer/control panel; this is the talk
+# surface. Unlike the control panel's one-shot ask, every ask here
+# sends the recent exchanges from the shared memory log as prior
+# messages, so the model sees the conversation and "keep going"
+# actually continues it.
+#
+# Contract (the same serving contract the Tessera panel uses):
+#   - server discovery: the port file at
+#     $TESSERA_STATE_DIR/port (default state dir
+#     ${XDG_STATE_HOME:-~/.local/state}/omarchy/tessera), written by
+#     the serve guard; a hand-started server is found on 8080.
+#   - model: read from GET /v1/models, never invented.
+#   - ask: POST /v1/chat/completions, OpenAI shape, streamed (SSE).
+#     Streaming is documented for this endpoint in the Tessera
+#     feature map (docs/FEATURE-MAP.md section 2: "streaming or
+#     whole"). If a server refuses the streamed request, one
+#     non-streaming retry follows and its reply is emitted whole.
+#   - memory: the shared append-only log at
+#     $TESSERA_STATE_DIR/mem.jsonl, read per-line tolerant (one
+#     corrupt line never blanks the thread — the v0.10.0 lesson)
+#     and appended to in the same record envelope the Tessera
+#     harness writes ({id, idStatus, ts, kind, summary, body}).
+#
+# Settings come from this panel's own state file
+# ($CONVERSATION_STATE_DIR/ui-state.json, written by the panel via
+# bin/conversation-state): maxTokens, historyDepth, machineContext.
+# No setting requires editing a file by hand.
+#
+# Memory context (somacomarchy.imbuuid-mem, SOM-DOC-11009): when
+# the imbuuid-mem plugin is present, each ask first runs its
+# mem-context verb with the prompt and prepends the returned
+# block as a system message, so the model answers with the
+# stack's own memory in view. The context budget and depth are
+# the MEM panel's settings — mem-context applies its own
+# defaults; this ask owns no context settings and there is no
+# cross-plugin settings file. Absence is graceful, never silent:
+# the meta event always carries a "context" object stating
+# whether context was injected, how many records it held, or why
+# not. Discovery order for the mem-context executable:
+# $IMBUUID_MEM_CONTEXT, then the sibling plugin dir
+# (../somacomarchy.imbuuid-mem/bin/mem-context relative to this
+# script), then PATH.
+#
+# Output: one JSON object per line on stdout, flushed as it happens:
+#   {"event": "meta",  "model": "<id>", "context": {...}}
+#   {"event": "delta", "text": "<reply text chunk>"}
+#   {"event": "done",  "reply": "...", "finish": "...", "usage": {...}|null}
+#   {"event": "error", "message": "<the real reason>"}
+# Every failure mode is an error event with its real reason — the
+# panel's thread area is the error surface, so nothing fails
+# silently. Exit code is 0 for every ask outcome; 2 is usage error.
+#
+# Usage: conversation-ask <prompt...>
+
+import http.client
+import json
+import os
+import shutil
+import subprocess
+import sys
+import urllib.request
+import urllib.error
+from datetime import datetime
+
+DEFAULTS = {
+    "maxTokens": 8192,
+    "historyDepth": 8,
+    "machineContext": False,
+}
+
+MAX_TOKENS_FLOOR = 256
+MAX_TOKENS_CEIL = 32768
+HISTORY_FLOOR = 0
+HISTORY_CEIL = 50
+
+HTTP_TIMEOUT = 5          # discovery calls (models, health)
+ASK_TIMEOUT = 600         # generation can be slow; tessera-ask's shape
+CONTEXT_TIMEOUT = 10      # mem-context is a local SQLite read
+
+
+def state_home():
+    return os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state")
+
+
+def conversation_state_dir():
+    return os.environ.get("CONVERSATION_STATE_DIR") or os.path.join(
+        state_home(), "omarchy", "conversation")
+
+
+def tessera_state_dir():
+    return os.environ.get("TESSERA_STATE_DIR") or os.path.join(
+        state_home(), "omarchy", "tessera")
+
+
+def mem_file():
+    return os.path.join(tessera_state_dir(), "mem.jsonl")
+
+
+def port_file():
+    return os.path.join(tessera_state_dir(), "port")
+
+
+def clamp(value, floor, ceil):
+    return max(floor, min(ceil, value))
+
+
+def load_settings():
+    """Panel settings with defaults; an unreadable or corrupt state
+    file yields defaults, never a crash (the state script preserves
+    corrupt files aside; here we only read)."""
+    settings = dict(DEFAULTS)
+    path = os.path.join(conversation_state_dir(), "ui-state.json")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return settings
+    if not isinstance(raw, dict):
+        return settings
+    if isinstance(raw.get("maxTokens"), int):
+        settings["maxTokens"] = clamp(raw["maxTokens"],
+                                      MAX_TOKENS_FLOOR, MAX_TOKENS_CEIL)
+    if isinstance(raw.get("historyDepth"), int):
+        settings["historyDepth"] = clamp(raw["historyDepth"],
+                                         HISTORY_FLOOR, HISTORY_CEIL)
+    if isinstance(raw.get("machineContext"), bool):
+        settings["machineContext"] = raw["machineContext"]
+    return settings
+
+
+def find_mem_context():
+    """Locate imbuuid-mem's mem-context verb, or None when the
+    mem plugin is absent. An explicit $IMBUUID_MEM_CONTEXT wins
+    outright (set-but-invalid means absent, not a fallthrough);
+    then the sibling plugin dir, as installed by the shell; then
+    PATH."""
+    override = os.environ.get("IMBUUID_MEM_CONTEXT")
+    if override:
+        if os.path.isfile(override) and os.access(override, os.X_OK):
+            return override
+        return None
+    here = os.path.dirname(os.path.abspath(__file__))
+    sibling = os.path.normpath(os.path.join(
+        here, "..", "..", "somacomarchy.imbuuid-mem", "bin",
+        "mem-context"))
+    if os.path.isfile(sibling) and os.access(sibling, os.X_OK):
+        return sibling
+    return shutil.which("mem-context")
+
+
+def fetch_context(prompt):
+    """Run mem-context for this prompt. Returns a dict the meta
+    event carries — {"injected": bool, "records": n, and either
+    "block" (stripped before the meta event is emitted) or
+    "reason"}. Absence, failure and an empty match are all
+    graceful and all stated; context never fails the ask."""
+    cmd = find_mem_context()
+    if not cmd:
+        return {"injected": False, "records": 0,
+                "reason": "imbuuid-mem not present"}
+    try:
+        out = subprocess.run([cmd, "--", prompt], capture_output=True,
+                             text=True, timeout=CONTEXT_TIMEOUT)
+        data = json.loads(out.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"injected": False, "records": 0,
+                "reason": "mem-context failed — %s" % exc}
+    if not isinstance(data, dict):
+        return {"injected": False, "records": 0,
+                "reason": "mem-context returned nothing readable"}
+    block = data.get("block") or ""
+    if not block:
+        return {"injected": False, "records": 0,
+                "reason": "no memory matched this ask"}
+    return {"injected": True,
+            "records": int(data.get("count") or 0), "block": block}
+
+
+def read_port():
+    """Bound port from the serve guard's port file; 8080 (the
+    hand-started default) when the file is absent or unreadable."""
+    try:
+        with open(port_file(), "r", encoding="utf-8") as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return 8080
+
+
+def read_exchanges(path):
+    """Ask exchanges from the shared memory log, oldest first.
+
+    Per-line tolerant: each line is parsed on its own and a line
+    that does not parse (an interrupted append, a hand edit) is
+    skipped, never fatal. An exchange is a record of kind "ask"
+    whose body carries a string prompt and a non-null string reply
+    (records of an ask that got no reply are not history)."""
+    exchanges = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return exchanges
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("kind") != "ask":
+            continue
+        body = record.get("body")
+        if not isinstance(body, dict):
+            continue
+        prompt = body.get("prompt")
+        reply = body.get("reply")
+        if isinstance(prompt, str) and isinstance(reply, str) and reply:
+            exchanges.append({"prompt": prompt, "reply": reply,
+                              "model": body.get("model"),
+                              "ts": record.get("ts")})
+    return exchanges
+
+
+def build_messages(exchanges, prompt, history_depth, machine_line=None,
+                   context_block=None):
+    """The messages array for one ask: the memory context block
+    first (a system message, when imbuuid-mem supplied one), then
+    the last `history_depth` exchanges as user/assistant pairs,
+    then the new prompt. When a machine line is given it is
+    prepended to the new prompt only — history keeps the
+    operator's own words."""
+    messages = []
+    if context_block:
+        messages.append({"role": "system", "content": context_block})
+    history = exchanges[-history_depth:] if history_depth > 0 else []
+    for exchange in history:
+        messages.append({"role": "user", "content": exchange["prompt"]})
+        messages.append({"role": "assistant", "content": exchange["reply"]})
+    content = prompt
+    if machine_line:
+        content = "Machine you are running on: " + machine_line + ".\n\n" + prompt
+    messages.append({"role": "user", "content": content})
+    return messages
+
+
+def machine_line():
+    """One line of this box's readings, from the same read-only
+    sources the Tessera probe uses (nvidia-smi, /proc, df on HOME).
+    Absent readings stay absent; nothing is invented."""
+    parts = []
+    try:
+        out = subprocess.run(
+            ["nvidia-smi",
+             "--query-gpu=name,memory.used,memory.total,driver_version",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5)
+        row = (out.stdout or "").strip().splitlines()
+        if row:
+            fields = [f.strip() for f in row[0].split(",")]
+            if len(fields) >= 4 and fields[2].isdigit() and fields[1].isdigit():
+                parts.append(
+                    "%s · VRAM %.1f used of %.1f GB · driver %s"
+                    % (fields[0], int(fields[1]) / 1024.0,
+                       int(fields[2]) / 1024.0, fields[3]))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    cpu_model = ""
+    try:
+        with open("/proc/cpuinfo", "r", encoding="utf-8",
+                  errors="replace") as fh:
+            for line in fh:
+                if line.startswith("model name"):
+                    cpu_model = line.split(":", 1)[1].strip()
+                    break
+    except OSError:
+        pass
+    cores = os.cpu_count() or 0
+    if cpu_model:
+        parts.append("%s · %d cores" % (cpu_model, cores))
+    try:
+        mem_total = mem_avail = 0
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    mem_total = int(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    mem_avail = int(line.split()[1])
+        if mem_total:
+            parts.append("RAM %.1f free of %.1f GB"
+                         % (mem_avail / 1048576.0, mem_total / 1048576.0))
+    except (OSError, ValueError):
+        pass
+    try:
+        import shutil
+        free = shutil.disk_usage(os.path.expanduser("~")).free
+        parts.append("disk %.1f GB free" % (free / 1073741824.0))
+    except OSError:
+        pass
+    return " · ".join(parts)
+
+
+def mint_id():
+    """A PROVISIONAL IMBUUID-shaped id (version nibble 8, variant
+    8/9/a/b) minted locally from os.urandom. It keys this local log
+    only; it is not a registry mint and claims no substrate
+    authority — the same posture as the Tessera harness's records."""
+    raw = bytearray(os.urandom(16))
+    raw[6] = (raw[6] & 0x0F) | 0x80
+    raw[8] = (raw[8] & 0x3F) | 0x80
+    hexed = raw.hex()
+    return "%s-%s-%s-%s-%s" % (hexed[0:8], hexed[8:12], hexed[12:16],
+                               hexed[16:20], hexed[20:32])
+
+
+def append_record(model, prompt, reply):
+    """Append one ask record to the shared memory log, in the
+    harness's envelope. Best-effort: a failed append never fails
+    the ask (the reply already reached the operator)."""
+    record = {
+        "id": mint_id(),
+        "idStatus": "PROVISIONAL",
+        "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "kind": "ask",
+        "summary": ("ask · %s — %s" % (model or "model", prompt[:120]))[:240],
+        "body": {"model": model, "prompt": prompt, "reply": reply,
+                 "surface": "conversation"},
+    }
+    try:
+        os.makedirs(tessera_state_dir(), exist_ok=True)
+        with open(mem_file(), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def fetch_model(port):
+    """The served model's id from GET /v1/models, or None when no
+    model answers (server down, still loading, wrong port)."""
+    try:
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/v1/models" % port,
+                timeout=HTTP_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        cards = data.get("data") or []
+        if cards and isinstance(cards[0], dict) and cards[0].get("id"):
+            return str(cards[0]["id"])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def parse_sse(lines):
+    """Yield (content_piece, reasoning_piece, finish, usage) per
+    SSE chunk from an iterable of decoded lines. Tolerant: blank
+    lines, comments and unparseable payloads are skipped."""
+    for line in lines:
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:"):].strip()
+        if payload == "[DONE]":
+            return
+        try:
+            chunk = json.loads(payload)
+        except ValueError:
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        usage = chunk.get("usage")
+        choices = chunk.get("choices") or []
+        if not choices:
+            if usage:
+                yield "", "", None, usage
+            continue
+        choice = choices[0] if isinstance(choices[0], dict) else {}
+        delta = choice.get("delta") or choice.get("message") or {}
+        content = delta.get("content") or ""
+        reasoning = delta.get("reasoning_content") or ""
+        finish = choice.get("finish_reason")
+        yield content, reasoning, finish, usage
+
+
+def ask_streaming(port, model, messages, max_tokens):
+    """One streamed ask. Returns (reply, finish, usage); raises
+    _StreamRefused when the server will not stream, so the caller
+    can retry whole."""
+    body = json.dumps({
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }).encode("utf-8")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=ASK_TIMEOUT)
+    try:
+        conn.request("POST", "/v1/chat/completions", body=body,
+                     headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            resp.read()
+            raise _StreamRefused("server answered HTTP %d" % resp.status)
+        content_parts = []
+        reasoning_parts = []
+        finish = None
+        usage = None
+
+        def lines():
+            while True:
+                raw = resp.readline()
+                if not raw:
+                    return
+                yield raw.decode("utf-8", "replace")
+
+        for content, reasoning, fin, use in parse_sse(lines()):
+            if content:
+                content_parts.append(content)
+                emit({"event": "delta", "text": content})
+            if reasoning:
+                reasoning_parts.append(reasoning)
+            if fin:
+                finish = fin
+            if use:
+                usage = use
+        reply = "".join(content_parts)
+        if not reply and reasoning_parts:
+            # The documented reply shape: content can be empty when
+            # the reply was all reasoning; the reasoning is then the
+            # reply (the control panel's ask falls back the same way).
+            reply = "".join(reasoning_parts)
+            emit({"event": "delta", "text": reply})
+        return reply, finish, usage
+    finally:
+        conn.close()
+
+
+class _StreamRefused(Exception):
+    pass
+
+
+def ask_whole(port, model, messages, max_tokens):
+    """One non-streaming ask (the retry shape). Returns
+    (reply, finish, usage); raises OSError/ValueError on failure."""
+    body = json.dumps({
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "http://127.0.0.1:%d/v1/chat/completions" % port,
+        data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=ASK_TIMEOUT) as resp:
+        payload = json.loads(resp.read().decode("utf-8", "replace"))
+    choices = payload.get("choices") or []
+    choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+    message = choice.get("message") or {}
+    reply = (message.get("content") or message.get("reasoning_content")
+             or choice.get("text") or "")
+    return reply, choice.get("finish_reason"), payload.get("usage")
+
+
+def main(argv):
+    prompt = " ".join(argv[1:]).strip()
+    if not prompt:
+        emit({"event": "error", "message": "conversation-ask: empty prompt"})
+        return 0
+
+    settings = load_settings()
+    port = read_port()
+    model = fetch_model(port)
+    if not model:
+        emit({"event": "error",
+              "message": "no model answering on port %d — the Tessera "
+                         "server is not running. Start it from the "
+                         "Tessera panel, then ask again." % port})
+        return 0
+
+    context = fetch_context(prompt)
+    meta_context = {key: value for key, value in context.items()
+                    if key != "block"}
+    emit({"event": "meta", "model": model, "context": meta_context})
+    exchanges = read_exchanges(mem_file())
+    line = machine_line() if settings["machineContext"] else None
+    if settings["machineContext"] and not line:
+        line = None
+    messages = build_messages(exchanges, prompt,
+                              settings["historyDepth"], line,
+                              context_block=context.get("block"))
+
+    try:
+        reply, finish, usage = ask_streaming(
+            port, model, messages, settings["maxTokens"])
+    except _StreamRefused:
+        try:
+            reply, finish, usage = ask_whole(
+                port, model, messages, settings["maxTokens"])
+            if reply:
+                emit({"event": "delta", "text": reply})
+        except (OSError, ValueError) as exc:
+            emit({"event": "error",
+                  "message": "conversation-ask: ask failed — %s" % exc})
+            append_record(model, prompt, None)
+            return 0
+    except (OSError, http.client.HTTPException) as exc:
+        emit({"event": "error",
+              "message": "conversation-ask: ask failed — %s" % exc})
+        append_record(model, prompt, None)
+        return 0
+
+    if not reply:
+        emit({"event": "error",
+              "message": "empty reply (finish_reason: %s) — if it says "
+                         "length, the generation budget was spent inside "
+                         "the model's reasoning; raise Max tokens in this "
+                         "panel's Settings or ask something narrower."
+                         % (finish or "unknown")})
+        append_record(model, prompt, None)
+        return 0
+
+    append_record(model, prompt, reply)
+    emit({"event": "done", "reply": reply, "finish": finish,
+          "usage": usage})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,101 @@
+#!/bin/bash
+# somacomarchy.conversation UI state: this panel's own settings,
+# persisted in the panel's state dir across summons (Imbue's
+# positional-state law at harness scale: the panel remembers how
+# you left it).
+#
+# Panel-editing law (founder, 2026-12-02): every setting lives
+# behind a panel control; this script is the panel's own write
+# path, never a hand edit. Settings:
+#   maxTokens      int 256..32768, default 8192 — generation
+#                  budget per ask (Qwen3 reasoning draws from the
+#                  same budget, which is why the control panel's
+#                  fixed 2048 truncated replies).
+#   historyDepth   int 0..50, default 8 — prior exchanges sent
+#                  with each ask so the model sees the thread.
+#   machineContext bool, default false — prepend this box's
+#                  readings to the outgoing prompt.
+#   expanded       bool, default false — the window's big shape.
+#
+# Corrupt-file discipline: a state file that does not parse is
+# reported on stderr and PRESERVED (renamed aside), never silently
+# wiped; the panel then starts from defaults.
+#
+# Usage:
+#   conversation-state get
+#   conversation-state set <key> <value>
+
+state_dir="${CONVERSATION_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/conversation}"
+state_file="$state_dir/ui-state.json"
+
+defaults='{"maxTokens": 8192, "historyDepth": 8, "machineContext": false, "expanded": false}'
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "conversation-state: jq not found on PATH" >&2
+  exit 2
+fi
+
+mkdir -p "$state_dir"
+
+# Merge order: defaults under the stored file, so a stored file
+# from an older version still yields every key.
+merged() {
+  if [[ -f $state_file ]] && jq -e '.' "$state_file" >/dev/null 2>&1; then
+    jq -cn --argjson d "$defaults" --slurpfile s "$state_file" \
+      '$d + ($s[0] // {})'
+  else
+    printf '%s\n' "$defaults"
+  fi
+}
+
+case "${1:-}" in
+  get)
+    merged
+    exit 0
+    ;;
+  set)
+    key="${2:-}"
+    value="${3:-}"
+    if [[ -z $key ]]; then
+      echo "usage: conversation-state set <key> <value>" >&2
+      exit 2
+    fi
+    if [[ -f $state_file ]] && ! jq -e '.' "$state_file" >/dev/null 2>&1; then
+      aside="$state_file.corrupt-$(date +%s)"
+      mv "$state_file" "$aside"
+      echo "conversation-state: existing state did not parse; preserved at $aside" >&2
+    fi
+    case "$key" in
+      maxTokens)
+        [[ $value =~ ^[0-9]+$ ]] || { echo "conversation-state: maxTokens must be an integer" >&2; exit 2; }
+        if (( value < 256 )); then value=256; fi
+        if (( value > 32768 )); then value=32768; fi
+        jqarg=(--argjson v "$value")
+        ;;
+      historyDepth)
+        [[ $value =~ ^[0-9]+$ ]] || { echo "conversation-state: historyDepth must be an integer" >&2; exit 2; }
+        if (( value > 50 )); then value=50; fi
+        jqarg=(--argjson v "$value")
+        ;;
+      machineContext|expanded)
+        [[ $value == "true" || $value == "false" ]] \
+          || { echo "conversation-state: $key must be true or false" >&2; exit 2; }
+        jqarg=(--argjson v "$value")
+        ;;
+      *)
+        echo "conversation-state: unknown key '$key' (maxTokens | historyDepth | machineContext | expanded)" >&2
+        exit 2
+        ;;
+    esac
+    current="$(merged)"
+    tmp="$(mktemp)"
+    printf '%s' "$current" | jq --arg k "$key" "${jqarg[@]}" \
+      '. + {($k): $v}' > "$tmp"
+    mv "$tmp" "$state_file"
+    exit 0
+    ;;
+  *)
+    echo "usage: conversation-state get | set <key> <value>" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,71 @@
+#!/bin/bash
+# somacomarchy.conversation probe: print ONE JSON status object
+# for the panel.
+#
+# Everything the panel knows comes from this script, and all of it
+# is read from real surfaces:
+#   - server discovery: the Tessera serve guard's port file at
+#     $TESSERA_STATE_DIR/port; a hand-started server is found on
+#     the default port 8080. Up/down and model ids from GET
+#     /health and GET /v1/models on loopback.
+#   - settings: this panel's own state (bin/conversation-state get).
+#   - thread: the shared memory log's ask exchanges, parsed
+#     per-line tolerant (one corrupt line never blanks the tail).
+# The QML never invents state: a field this script could not read
+# stays null/empty and the panel says so.
+#
+# Usage: conversation-probe
+# Exit code is always 0; failures are fields in the JSON.
+
+tessera_dir="${TESSERA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/tessera}"
+port_file="$tessera_dir/port"
+mem_file="$tessera_dir/mem.jsonl"
+here="$(dirname "$0")"
+
+if ! command -v jq >/dev/null 2>&1; then
+  printf '{"error":"jq not found on PATH","server":{"up":false},"settings":null,"thread":[]}\n'
+  exit 0
+fi
+
+port=8080
+if [[ -f $port_file ]]; then
+  read -r port < "$port_file" || port=8080
+  [[ $port =~ ^[0-9]+$ ]] || port=8080
+fi
+
+up=false
+models='[]'
+if curl -sf -m 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
+  up=true
+  models="$(curl -sf -m 2 "http://127.0.0.1:$port/v1/models" 2>/dev/null \
+    | jq -c '[.data[]?.id]' 2>/dev/null || echo '[]')"
+fi
+
+settings="$("$here/conversation-state" get 2>/dev/null || echo 'null')"
+
+thread='[]'
+if [[ -f $mem_file ]]; then
+  thread="$(tail -n 400 "$mem_file" 2>/dev/null \
+    | jq -R 'fromjson? // empty' \
+    | jq -s '[.[] | select(.kind == "ask" and .body.reply != null)
+              | {ts: .ts, prompt: .body.prompt, reply: .body.reply,
+                 model: .body.model}] | .[-12:]' 2>/dev/null \
+    || echo '[]')"
+fi
+
+mem_count=0
+if [[ -f $mem_file ]]; then
+  mem_count="$(wc -l < "$mem_file" 2>/dev/null || echo 0)"
+fi
+
+jq -n \
+  --argjson port "${port:-8080}" \
+  --argjson up "$up" \
+  --argjson models "$models" \
+  --argjson settings "$settings" \
+  --argjson thread "$thread" \
+  --argjson memCount "${mem_count:-0}" \
+  '{server: {up: $up, port: $port, models: $models},
+    settings: $settings,
+    thread: $thread,
+    memCount: $memCount}'

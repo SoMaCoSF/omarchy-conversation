@@ -1,0 +1,65 @@
+#!/bin/bash
+# somacomarchy.conversation memory access: the SHARED append-only
+# log the Tessera harness keeps — asks and their replies, server
+# starts and stops, installs and updates — at
+# $TESSERA_STATE_DIR/mem.jsonl. This panel reads the same log the
+# control panel writes (one thread across both surfaces) and its
+# asks append in the same record envelope:
+#   {id, idStatus: "PROVISIONAL", ts, kind, summary, body}
+# IDs are PROVISIONAL IMBUUIDs: UUID-shaped (version nibble 8,
+# variant 8/9/a/b) minted locally from /dev/urandom. They key this
+# local log only; they are not registry mints and claim no
+# substrate authority.
+#
+# Reads are per-line tolerant (jq -R fromjson?): one corrupt line
+# must never blank the tail — the lesson the Tessera panel learned
+# at v0.10.0.
+#
+# Usage:
+#   conversation-mem tail [n]     last n records, parsed, tolerant
+#   conversation-mem thread [n]   last n ask exchanges {ts, prompt, reply, model}
+#   conversation-mem path
+
+state_dir="${TESSERA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/tessera}"
+mem_file="$state_dir/mem.jsonl"
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "conversation-mem: jq not found on PATH" >&2
+  exit 2
+fi
+
+case "${1:-}" in
+  tail)
+    n="${2:-8}"
+    if [[ -f $mem_file ]]; then
+      tail -n "$(( n * 4 ))" "$mem_file" 2>/dev/null \
+        | jq -R 'fromjson? // empty' | jq -s ".[-${n}:]" 2>/dev/null \
+        || echo '[]'
+    else
+      echo '[]'
+    fi
+    exit 0
+    ;;
+  thread)
+    n="${2:-12}"
+    if [[ -f $mem_file ]]; then
+      tail -n 400 "$mem_file" 2>/dev/null \
+        | jq -R 'fromjson? // empty' \
+        | jq -s '[.[] | select(.kind == "ask" and .body.reply != null)
+                  | {ts: .ts, prompt: .body.prompt, reply: .body.reply,
+                     model: .body.model}] | .[-'"${n}"':]' 2>/dev/null \
+        || echo '[]'
+    else
+      echo '[]'
+    fi
+    exit 0
+    ;;
+  path)
+    echo "$mem_file"
+    exit 0
+    ;;
+  *)
+    echo "usage: conversation-mem tail [n] | thread [n] | path" >&2
+    exit 2
+    ;;
+esac

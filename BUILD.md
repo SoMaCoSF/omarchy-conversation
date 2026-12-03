@@ -1594,5 +1594,24 @@ flowchart LR
   them. For a watching surface that is the honest grain;
   a push channel is a different build and was not ordered.
 
-**Ship:** (filled at push time — see the commit on
-SoMaCoSF/omarchy-conversation main.)
+**Ship:** feature commit 37e59a2 pushed to
+SoMaCoSF/omarchy-conversation and verified by ls-remote
+(`37e59a2…` at refs/heads/main). Suite on the final bytes:
+131 tests green in the tree (118 at v0.4.8 + 13 new: the
+browser-view assembly/face tests and the rig render test;
+the QML load gate ran, not skipped). Fresh-clone proof on
+the pushed head, cloned beside the qml-rig so the gate and
+the render check bind: 131 ran, OK, 11 stated skips (the
+mem-integration tests and the sibling-dependent classes —
+they run in the super-tree). Two environment notes, graded
+plainly: the suite's browser-lane end-to-end class builds
+the crate in its setUp and refuses when cargo is not on
+PATH — the identical two failures reproduce on the pristine
+v0.4.8 tree in a bare shell, and with the toolchain on PATH
+the class passes; and under full-suite load on this VM one
+end-to-end lane test flaked once in each of the tree and
+clone runs, passing standalone and in the final full runs
+in both places. Neither is a regression of this build; both
+predate it. The fleet index row (somacomarchy-plugins)
+moves to 0.4.9 in the same act — WITNESS's act, not this
+build's.

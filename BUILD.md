@@ -1289,3 +1289,13 @@ build, as in v0.4.6).
   (the decide seam reads the framed prompt) still returns
   its reply here and is written back the same way — the
   channel does not pin the surface; it carries the text.
+
+**Ship:** commit b2afc0c pushed to
+SoMaCoSF/omarchy-conversation and verified by ls-remote
+(`b2afc0c…` at refs/heads/main). Fresh-clone proof on the
+pushed head, cloned beside a fresh preflight clone so the
+round-trip test runs rather than skips: 104 ran, OK, 10
+stated skips (the mem-integration tests — no imbuuid-mem
+sibling in the clone parent; they run in the super-tree).
+The fleet index row (somacomarchy-plugins) moves to
+0.4.7 in the same act — WITNESS's act, not this build's.

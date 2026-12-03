@@ -960,3 +960,29 @@ did.
   run, not reproduced); two full re-runs on the final bytes
   are green. QML rendering of Content.qml is UNVERIFIED
   until the box, the fleet's standing grade.
+
+## v0.4.3 — the 11058 keymap adopted (SOM-DOC-11058, 2026-12-02)
+
+The container registration's `keys` declaration is now this
+surface's SOM-DOC-11058 panel map, verbatim from
+`keybindings/somacomarchy.conversation.json` (the authored
+source the container spec's §10 names): eight entries —
+Alt+1..4 tab seats (Chat / Capture / State / Docs),
+Ctrl+Return sends the ask under its Chat-tab context,
+Ctrl+R refresh, and the fleet update pair Ctrl+U /
+Ctrl+Shift+U on the State seat — each entry at the full KB2
+shape ({key, action, gloss, scope: panel}, context where
+the binding is tab-bound).
+
+What it replaces: the single v0.4.2 declaration (Enter sends
+the ask). The bare Enter binding is gone from the map —
+Enter belongs to the chat input; the map's send chord is
+Ctrl+Return under a declared context (KB8c). The container's
+popup (v0.1.1) renders this map beneath the global map when
+a conversation instance is displayed, contexts as qualifiers.
+
+- manifest version 0.4.2 → 0.4.3; the suite's version pin
+  moved with it. Suite: 85/85 green on the final bytes
+  (test_conformance 21, test_conversation 44, test_update
+  20 — the baseline kept whole). Nothing else in the tree
+  changed; the standalone panel is untouched.

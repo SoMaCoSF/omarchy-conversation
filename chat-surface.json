@@ -24,9 +24,55 @@
   "content": "Content.qml",
   "keys": [
    {
-    "action": "ask",
-    "gloss": "Send the ask (in the input field)",
-    "key": "Enter"
+    "action": "ui.selectTab",
+    "gloss": "Show the Chat tab",
+    "key": "Alt+1",
+    "scope": "panel"
+   },
+   {
+    "action": "ui.selectTab",
+    "gloss": "Show the Capture tab",
+    "key": "Alt+2",
+    "scope": "panel"
+   },
+   {
+    "action": "ui.selectTab",
+    "gloss": "Show the State tab",
+    "key": "Alt+3",
+    "scope": "panel"
+   },
+   {
+    "action": "ui.selectTab",
+    "gloss": "Show the Docs tab",
+    "key": "Alt+4",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/conversation-ask",
+    "context": "Chat tab",
+    "gloss": "Send the ask in the Chat input",
+    "key": "Ctrl+Return",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/conversation-probe",
+    "gloss": "Refresh: re-probe the surface state",
+    "key": "Ctrl+R",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/conversation-update-check",
+    "context": "State tab",
+    "gloss": "Check for a panel update",
+    "key": "Ctrl+U",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/conversation-update",
+    "context": "State tab",
+    "gloss": "Apply the panel update",
+    "key": "Ctrl+Shift+U",
+    "scope": "panel"
    }
   ]
  },

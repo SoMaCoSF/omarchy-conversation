@@ -1729,3 +1729,23 @@ flowchart LR
   promptEstimate/4096, and the row's usageStatusText equal to
   the projection's own. The collector test skips, stated,
   when bun or the pin worktree is absent.
+
+**Ship:** feature commit a01a639 pushed to
+SoMaCoSF/omarchy-conversation and verified by ls-remote
+(`a01a639…` at refs/heads/main). Suite on the final bytes:
+139 tests green in the tree (134 at the v0.4.10 baseline +
+5 new: the id rule, the two-surface projections, the absent
+tracker, the totals-only lane, and the real-collector
+readback with pressure). Fresh-clone proof on the pushed
+head: 139 ran, OK, 13 stated skips (the mem-integration
+tests and the sibling-dependent classes — they run in the
+super-tree; the five new tests run in the clone too, the
+collector readback included, against the pin worktree).
+Environment note, graded plainly: this VM's /tmp is a 512 MB
+tmpfs that filled during the baseline run (one failure,
+`No space left on device`, in an unrelated class); the
+suites above ran with TMPDIR on the home filesystem and the
+failure did not recur — the pristine baseline re-ran 134 OK
+the same way before any edit. The fleet index row
+(somacomarchy-plugins) moves to 0.4.10 in the same act —
+WITNESS's act, not this build's.

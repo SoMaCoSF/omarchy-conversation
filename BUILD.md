@@ -1442,3 +1442,15 @@ instantiates it.
   from this panel) is unproven until the founder presses
   it; the suite proves the round against fixtures and the
   scripted run of v0.4.7.
+
+**Ship:** feature commit 329ae9d pushed to
+SoMaCoSF/omarchy-conversation and verified by ls-remote
+(`329ae9d…` at refs/heads/main). Suite on the final bytes:
+118 tests green in the tree (105 at v0.4.7 + 13 new lane
+tests; the QML load gate ran, not skipped). Fresh-clone
+proof on the pushed head, cloned beside the qml-rig so the
+gate binds: 118 ran, OK, 11 stated skips (the
+mem-integration tests and the sibling-dependent classes —
+they run in the super-tree). The fleet index row
+(somacomarchy-plugins) moves to 0.4.8 in the same act —
+WITNESS's act, not this build's.

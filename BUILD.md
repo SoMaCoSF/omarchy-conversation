@@ -1808,3 +1808,26 @@ recorded nothing at all.
   instruction through `bin/conversation-ask` (via
   channellib), so channel asks record exactly like panel
   asks. `bin/conversation-decide` POSTs nothing.
+
+**Ship:** feature commit 260fa2c pushed to
+SoMaCoSF/omarchy-conversation and verified by ls-remote
+(`260fa2c…` at refs/heads/main). Suite on the final bytes:
+140 tests in the tree (139 at the v0.4.10 baseline + 1 new,
+the two-model fixture; the absent-tracker fixture was
+rewritten in place) — 139 pass, ONE failure:
+`TestBrowserViewRender.test_browser_tab_renders_the_session`
+(the qml-rig render check, `tabSwitched: false`), graded
+plainly as NOT this build's regression: the identical test
+fails standalone on the pristine v0.4.10 tree (d97f625) on
+this VM today, this build touches no QML, and the same test
+PASSED inside the fresh-clone full run below. Fresh-clone
+proof on the pushed head (cloned beside the qml-rig): 140
+ran, OK, 11 stated skips (the mem-integration tests and the
+sibling-dependent classes — they run in the super-tree; the
+Infomarchy fixtures, both real-collector readbacks
+included, run in the clone too, against the pin worktree).
+Environment note: this VM's /tmp is a 512 MB tmpfs at 97%
+full, so all suites above ran with TMPDIR on the home
+filesystem (~/tmp-tmpdir); no ENOSPC failure recurred. The
+fleet index row (somacomarchy-plugins) moves to 0.4.11 in
+the same act — WITNESS's act, not this build's.

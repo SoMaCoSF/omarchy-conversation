@@ -106,6 +106,22 @@ def compose(surface, prompt, only=None, budget=DEFAULT_BUDGET_CHARS):
             notes["routed-adapter"] = (
                 "surface %r is not registered — no adapter ran"
                 % surface)
+        elif surface == "browser-host":
+            # The browser lane (SOM-DOC-11049): the adapter
+            # is the crate's own context verb, run by the
+            # lane with the lane's env (its state dir is the
+            # lane's, so the receipts it reads are the lane's
+            # own), and the teaching is the tool lane's — the
+            # closed set and the two gate disciplines, not
+            # the generic proposal form.
+            import browserlib as bl
+            got = bl.context_block()
+            if got["block"]:
+                blocks.append(got["block"] + "\n\n"
+                              + bl.teaching(reg))
+                emissions.append("routed-adapter")
+            else:
+                notes["routed-adapter"] = got["reason"]
         else:
             got = lib.run_adapter(reg)
             if got["block"]:

@@ -348,20 +348,29 @@ def mint_id():
 
 
 def append_record(model, prompt, reply, surface="conversation",
-                  proposals=None):
+                  proposals=None, record_id=None, tool_calls=None,
+                  lane_replies=None):
     """Append one ask record to the shared memory log, in the
     harness's envelope. The record's thread key is its surface
     (§4): a routed turn's exchange belongs to the surface it
     was routed to. Validated proposals ride the record (§3),
     so the panel renders cards from the log, not from the
-    event stream. Best-effort: a failed append never fails
-    the ask (the reply already reached the operator)."""
+    event stream. A browser-lane turn (SOM-DOC-11049) also
+    names the tool records it produced (tool_calls) and,
+    when a feedback round ran, every round's reply text
+    (lane_replies) — the record's reply is the final round's.
+    Best-effort: a failed append never fails the ask (the
+    reply already reached the operator)."""
     body = {"model": model, "prompt": prompt, "reply": reply,
             "surface": surface}
     if proposals:
         body["proposals"] = proposals
+    if tool_calls:
+        body["toolCalls"] = tool_calls
+    if lane_replies:
+        body["laneReplies"] = lane_replies
     record = {
-        "id": mint_id(),
+        "id": record_id or mint_id(),
         "idStatus": "PROVISIONAL",
         "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
         "kind": "ask",
@@ -587,11 +596,148 @@ def ask_whole(port, model, messages, max_tokens):
     return reply, choice.get("finish_reason"), payload.get("usage")
 
 
+def _lane_session_uuid(bl, key):
+    state = bl.broker_state(key)
+    return (state or {}).get("sessionUuid")
+
+
+def run_browser_lane(first_reply, reg, turn_id, port, model,
+                     messages, settings):
+    """The browser tool lane in the loop (SOM-DOC-11049):
+    one browser-host turn's tool work.
+
+    The reply's tool calls are extracted and validated
+    against the closed set and the surface's declared
+    classes (browserlib). Act-class calls dispatch in
+    order through the session's broker — each one
+    receipted into the thread as a tool record parented to
+    the browser session's UUID — and their results return
+    to the model for ONE follow-up round (bounded: two
+    model rounds per ask, ever). Sensitive calls never
+    dispatch here: they ride the turn as approval cards
+    (returned as the turn's proposals), and only the
+    person's tap runs them, through bin/conversation-
+    proposal and the crate's one-shot token. A lane that
+    grades absent dispatches nothing: every proposed call
+    is refused in the adapter, with the reason receipted.
+
+    Returns (final_reply, sensitive_cards, tool_record_ids,
+    lane_replies|None)."""
+    import browserlib as bl
+    try:
+        key = bl.session_key()
+    except ValueError as exc:
+        record = bl.receipt_adapter_refusal(
+            "(lane)", "session key refused — %s" % exc, None,
+            turn_id)
+        return first_reply, [], [record["id"]], None
+    lane = bl.lane_status(key)
+    present = bool(lane.get("present"))
+    reply = first_reply
+    replies = [first_reply]
+    cards = []
+    tool_ids = []
+    rounds = 0
+
+    def refusal_parent():
+        # A refusal's parent is the browser session's UUID
+        # when a session exists; a call refused before any
+        # dispatch (or with the lane absent) has no session,
+        # and its honest parent is the turn itself.
+        return _lane_session_uuid(bl, key) or turn_id
+
+    while True:
+        calls, refusals = bl.extract_tool_calls(reply, reg)
+        for refusal in refusals:
+            record = bl.receipt_adapter_refusal(
+                refusal["tool"], refusal["reason"],
+                refusal_parent(), turn_id)
+            tool_ids.append(record["id"])
+            emit({"event": "tool", "tool": refusal["tool"],
+                  "verdict": "refused-adapter",
+                  "reason": refusal["reason"],
+                  "recordId": record["id"]})
+        outcomes = []
+        for call in calls:
+            if call["risk"] == "destructive" and present:
+                # A sensitive call becomes an approval card —
+                # but only when the lane exists. A card for a
+                # lane that is not there would pretend the
+                # capability is on offer; absent, the call
+                # falls through to the refusal below, like
+                # any other.
+                cards.append(call)
+                continue
+            if not present:
+                record = bl.receipt_adapter_refusal(
+                    call["kind"],
+                    lane.get("reason") or "browser lane absent",
+                    refusal_parent(), turn_id)
+                tool_ids.append(record["id"])
+                emit({"event": "tool", "tool": call["kind"],
+                      "verdict": "refused-adapter",
+                      "reason": lane.get("reason"),
+                      "recordId": record["id"]})
+                continue
+            try:
+                outcome, record = bl.dispatch(
+                    key, call["kind"], call["payload"],
+                    turn=turn_id, via="loop")
+            except RuntimeError as exc:
+                record = bl.receipt_adapter_refusal(
+                    call["kind"], str(exc),
+                    refusal_parent(), turn_id)
+                outcome = {"ok": False, "error": str(exc)}
+            tool_ids.append(record["id"])
+            verdict = "ok" if outcome.get("ok") else (
+                "refused" if outcome.get("refused") else "error")
+            emit({"event": "tool", "tool": call["kind"],
+                  "verdict": verdict, "recordId": record["id"]})
+            outcomes.append((call, outcome))
+        if not outcomes or rounds >= 1:
+            break
+        rounds += 1
+        lines = []
+        for call, outcome in outcomes:
+            summary = bl._summarize_outcome(outcome)
+            lines.append("- %s -> %s" % (
+                call["kind"],
+                json.dumps(summary, ensure_ascii=False)[:1200]))
+        feedback = (
+            "Tool results from the browser lane (receipted "
+            "into the thread):\n" + "\n".join(lines) +
+            "\nContinue: call further tools with the same "
+            "fenced form, or answer.")
+        fb_messages = messages + [
+            {"role": "assistant", "content": reply},
+            {"role": "user", "content": feedback}]
+        try:
+            reply2, _finish2, _usage2 = ask_streaming(
+                port, model, fb_messages, settings["maxTokens"])
+        except _StreamRefused:
+            try:
+                reply2, _finish2, _usage2 = ask_whole(
+                    port, model, fb_messages, settings["maxTokens"])
+                if reply2:
+                    emit({"event": "delta", "text": reply2})
+            except (OSError, ValueError):
+                break
+        except (OSError, http.client.HTTPException):
+            break
+        if not reply2:
+            break
+        reply = reply2
+        replies.append(reply2)
+    return reply, cards, tool_ids, (replies if len(replies) > 1
+                                    else None)
+
+
 def main(argv):
     prompt = " ".join(argv[1:]).strip()
     if not prompt:
         emit({"event": "error", "message": "conversation-ask: empty prompt"})
         return 0
+    turn_id = mint_id()
 
     settings = load_settings()
     port = read_port()
@@ -631,6 +777,20 @@ def main(argv):
                          "decider": route.get("decider"),
                          "backend": route.get("backend"),
                          "cached": bool(route.get("cached"))}
+    if surface == "browser-host":
+        # The browser lane's grade rides the meta event
+        # (SOM-DOC-11049): presence with its source, or
+        # absence with its reason — stated, never silent.
+        try:
+            import browserlib as bl
+            lane = bl.lane_status()
+            meta["browser"] = {
+                "present": bool(lane.get("present")),
+                "source": lane.get("source"),
+                "reason": lane.get("reason")}
+        except Exception as exc:  # the grade must not fail the ask
+            meta["browser"] = {"present": False,
+                               "reason": "lane grade failed — %s" % exc}
     if not legacy:
         meta["emissions"] = ctx.get("emissions") or []
     else:
@@ -685,12 +845,24 @@ def main(argv):
     # done event; execution is the person's tap, elsewhere.
     registrations = lib.discover_registrations()
     reg = registrations.get(surface) or {}
-    proposals = lib.extract_proposals(
-        reply, reg.get("proposalKinds") or [],
-        reg.get("_root") or lib.plugin_dir())
+    tool_calls = None
+    lane_replies = None
+    if surface == "browser-host":
+        # The browser lane (SOM-DOC-11049): act-class calls
+        # dispatch in the loop (receipted as tool records);
+        # the turn's proposals are its sensitive calls,
+        # riding as approval cards for the person's tap.
+        reply, proposals, tool_calls, lane_replies = \
+            run_browser_lane(reply, reg, turn_id, port, model,
+                             messages, settings)
+    else:
+        proposals = lib.extract_proposals(
+            reply, reg.get("proposalKinds") or [],
+            reg.get("_root") or lib.plugin_dir())
 
     append_record(model, prompt, reply, surface=surface,
-                  proposals=proposals)
+                  proposals=proposals, record_id=turn_id,
+                  tool_calls=tool_calls, lane_replies=lane_replies)
     emit({"event": "done", "reply": reply, "finish": finish,
           "usage": usage, "surface": surface,
           "proposals": proposals})

@@ -129,6 +129,23 @@ if [[ -f $mem_file ]]; then
   mem_count="$(wc -l < "$mem_file" 2>/dev/null || echo 0)"
 fi
 
+# The browser lane's grade (SOM-DOC-11049): the lane verb's
+# own status — presence with its source, or ABSENT with the
+# reason. The probe invents nothing: a lane verb that does
+# not answer grades the lane absent, with that said.
+browser='{"present":false,"reason":"lane verb did not answer"}'
+if [[ -x $here/conversation-browser ]]; then
+  lane_out="$("$here/conversation-browser" status 2>/dev/null || echo '')"
+  if [[ -n $lane_out ]]; then
+    browser="$(printf '%s' "$lane_out" \
+      | jq -c '{present: (.present // false),
+                source: (.source // null),
+                reason: (.reason // null),
+                broker: (.broker // null)}' 2>/dev/null \
+      || echo "$browser")"
+  fi
+fi
+
 jq -n \
   --argjson port "${port:-8080}" \
   --argjson up "$up" \
@@ -138,9 +155,11 @@ jq -n \
   --argjson memCount "${mem_count:-0}" \
   --argjson surfaces "$surfaces" \
   --argjson surfaceState "$surface_state" \
+  --argjson browser "$browser" \
   '{server: {up: $up, port: $port, models: $models},
     settings: $settings,
     thread: $thread,
     memCount: $memCount,
     surfaces: $surfaces,
-    surface: $surfaceState}'
+    surface: $surfaceState,
+    browser: $browser}'

@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11049 | somacomarchy.conversation | SoMaCoSF
+"""The browser lane verb: the conversation panel's operator
+face for its browser vector (the browser-host crate,
+SOM-DOC-11049 — the Tessera harness's agent browser, a
+clean-room capability build of the pattern harvested from
+Aside; pattern only, no Aside runtime).
+
+The seam in one verb:
+
+  conversation-browser status [--session K]
+      the lane's grade: binaries resolvable (with source)
+      or ABSENT with the reason; the session broker's
+      standing. The conversation never pretends the lane
+      exists — this is the grade the probe prints.
+  conversation-browser tools
+      the closed declared set as the panel knows it, with
+      each tool's declared class and thread risk.
+  conversation-browser call [--session K] [--token T]
+                           <tool> <args-json>
+      validate against the closed set, dispatch through
+      the session's broker (started on first use), receipt
+      into the thread. A SENSITIVE call (submit,
+      fill_credentials) without --token is refused HERE, at
+      the panel gate, and the refusal is receipted — no
+      token, no act; the crate's own gate is the second
+      lock behind this one. With --token the token rides
+      the call and the crate consumes it before acting.
+  conversation-browser stop [--session K]
+      stop the session's broker (and its browser).
+  conversation-browser context
+      the crate's own context block (its receipts and last
+      state), or the lane's absence stated.
+
+Output: one JSON object. Exit 0 when the verb did its work
+(a dispatched call's outcome rides the object, whatever its
+verdict); 2 for a panel-gate refusal or usage error; 3 when
+the crate's gate refused the call.
+"""
+
+import json
+import sys
+import os
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import browserlib as bl  # noqa: E402
+
+
+def emit(obj):
+    print(json.dumps(obj, ensure_ascii=False))
+    return 0
+
+
+def refuse(obj):
+    print(json.dumps(obj, ensure_ascii=False))
+    return 2
+
+
+def _session(args):
+    if "--session" in args:
+        i = args.index("--session")
+        if i + 1 < len(args):
+            return args[i + 1], args[:i] + args[i + 2:]
+    return None, args
+
+
+def main(argv):
+    args = list(argv[1:])
+    if not args:
+        print("usage: conversation-browser "
+              "status|tools|call|stop|context [--session K] ...",
+              file=sys.stderr)
+        return 2
+    verb = args[0]
+    session_raw, rest = _session(args[1:])
+    try:
+        key = bl.session_key(session_raw)
+    except ValueError as exc:
+        return refuse({"ok": False, "reason": str(exc)})
+
+    if verb == "status":
+        return emit(bl.lane_status(key))
+
+    if verb == "tools":
+        resolved = bl.resolve_binaries()
+        tools = bl.declared_tools()
+        return emit({"ok": True, "lane": bl.lane_status(key),
+                     "tools": [{"name": name,
+                                "class": spec["class"],
+                                "risk": spec["risk"],
+                                "required": bl.TOOL_SPEC[name]["required"],
+                                "optional": bl.TOOL_SPEC[name]["optional"]}
+                               for name, spec in
+                               sorted(tools.items())],
+                     "binariesPresent": resolved["present"]})
+
+    if verb == "context":
+        got = bl.context_block()
+        if got["block"]:
+            return emit({"ok": True, "block": got["block"]})
+        return emit({"ok": False, "reason": got["reason"]})
+
+    if verb == "stop":
+        stopped = bl.broker_stop(key)
+        return emit({"ok": True, "stopped": stopped, "session": key})
+
+    if verb == "call":
+        token = None
+        if "--token" in rest:
+            i = rest.index("--token")
+            if i + 1 >= len(rest):
+                return refuse({"ok": False,
+                               "reason": "--token needs a value"})
+            token = rest[i + 1]
+            rest = rest[:i] + rest[i + 2:]
+        if len(rest) != 2:
+            return refuse({"ok": False,
+                           "reason": "call needs <tool> <args-json>"})
+        tool, raw_args = rest
+        try:
+            call_args = json.loads(raw_args)
+        except ValueError:
+            return refuse({"ok": False,
+                           "reason": "args-json does not parse"})
+        if not isinstance(call_args, dict):
+            return refuse({"ok": False,
+                           "reason": "args-json must be an object"})
+        tools = bl.declared_tools()
+        if tool in tools and tools[tool]["risk"] == "destructive" \
+                and not token:
+            # The panel gate (lock 1): a sensitive call with
+            # no approval token is refused here and the
+            # refusal is receipted; nothing is dispatched.
+            state = bl.broker_state(key)
+            record = bl.receipt_adapter_refusal(
+                tool,
+                "sensitive call without an approval token — "
+                "refused at the panel gate; the crate's gate "
+                "stands behind this one",
+                (state or {}).get("sessionUuid"))
+            return refuse({"ok": False, "refused": True,
+                           "gate": "panel", "tool": tool,
+                           "reason": "no approval token — a "
+                                     "sensitive call rides the "
+                                     "approval card, or --token "
+                                     "here",
+                           "recordId": record["id"]})
+        if token:
+            call_args = dict(call_args)
+            call_args["approval_token"] = token
+        resolved = bl.resolve_binaries()
+        if not resolved["present"]:
+            state = bl.broker_state(key)
+            record = bl.receipt_adapter_refusal(
+                tool, resolved["reason"],
+                (state or {}).get("sessionUuid"))
+            return refuse({"ok": False, "refused": True,
+                           "gate": "adapter", "tool": tool,
+                           "reason": resolved["reason"],
+                           "recordId": record["id"]})
+        try:
+            outcome, record = bl.dispatch(key, tool, call_args,
+                                          via="verb")
+        except RuntimeError as exc:
+            return refuse({"ok": False, "tool": tool,
+                           "reason": str(exc)})
+        out = {"ok": bool(outcome.get("ok")), "tool": tool,
+               "outcome": outcome, "recordId": record["id"]}
+        emit(out)
+        return 3 if outcome.get("refused") else 0
+
+    print("usage: conversation-browser "
+          "status|tools|call|stop|context [--session K] ...",
+          file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

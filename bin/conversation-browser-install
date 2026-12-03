@@ -1,0 +1,101 @@
+#!/bin/bash
+# somacomarchy.conversation browser-engine installer: build
+# the browser-host crate (SOM-DOC-11049 — the Tessera
+# harness's agent browser, a clean-room capability build of
+# the pattern harvested from Aside; pattern only) from its
+# source checkout and lay the two binaries (browser-host,
+# browser-host-tools) into this panel's state dir, with the
+# surface registration staged beside them. Nothing is
+# installed system-wide and no toolchain is installed by
+# this verb: where cargo is absent it says so and names the
+# remedy (the preflight rustup remedy is the operator's) —
+# the forma-install precedent, followed on purpose.
+#
+# Source seams (stated, never guessed beyond this list):
+#   $BROWSER_HOST_SRC, then ~/workspace/browser-host, then
+#   a browser-host checkout beside the plugins dir.
+# Build profile seam: $BROWSER_HOST_BUILD_PROFILE
+# (default release; the panel suite uses debug against a
+# warm target dir — a test seam, not user configuration).
+#
+# Usage: conversation-browser-install
+# Output: progress on stderr, ONE JSON result object on
+# stdout: {"ok":true,"src":"...","profile":"...","binDir":"..."}
+#         {"ok":false,"error":"..."}
+# Exit code mirrors ok.
+
+set -u
+
+conv_dir="${CONVERSATION_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/conversation}"
+engine_dir="$conv_dir/browser-engine"
+bin_dir="$engine_dir/bin"
+receipt="$engine_dir/install.json"
+profile="${BROWSER_HOST_BUILD_PROFILE:-release}"
+
+fail() {
+  jq -n --arg e "$1" '{ok: false, error: $e}'
+  exit 1
+}
+
+command -v jq >/dev/null 2>&1 || { printf '{"ok":false,"error":"jq not found on PATH"}\n'; exit 1; }
+command -v cargo >/dev/null 2>&1 || fail "cargo not found on PATH — browser-host is a Rust crate; install the Rust toolchain (rustup — the preflight remedy) and retry. This plugin does not install toolchains."
+
+here="$(cd "$(dirname "$0")" && pwd)"
+plugin_root="$(cd "$here/.." && pwd)"
+
+src=""
+for cand in "${BROWSER_HOST_SRC:-}" \
+            "$HOME/workspace/browser-host" \
+            "$(cd "$plugin_root/../.." 2>/dev/null && pwd)/browser-host"; do
+  [[ -n $cand ]] || continue
+  if [[ -f $cand/Cargo.toml && -f $cand/chat-surface.json ]]; then
+    src="$cand"
+    break
+  fi
+done
+[[ -n $src ]] || fail "no browser-host source checkout found — looked in \$BROWSER_HOST_SRC, ~/workspace/browser-host, and a browser-host dir beside the plugins dir; nothing was changed"
+
+echo "conversation-browser-install: building browser-host from $src (cargo build --profile $profile)" >&2
+if ! (cd "$src" && cargo build --profile "$profile") >&2; then
+  fail "cargo build failed — see the build output above; the previous install (if any) is untouched"
+fi
+
+mkdir -p "$bin_dir"
+for b in browser-host browser-host-tools; do
+  [[ -x $src/target/$profile/$b ]] \
+    || fail "build finished but target/$profile/$b is missing — the crate's layout changed; the wiring needs a review"
+  cp "$src/target/$profile/$b" "$bin_dir/$b"
+  chmod +x "$bin_dir/$b"
+done
+
+# Stage the surface registration with its adapter rewritten
+# to the engine layout (bin/browser-host inside the engine
+# dir), so the fleet's registration discovery finds the
+# browser-host surface in the installed layout too.
+jq '.adapter = "bin/browser-host context"' "$src/chat-surface.json" \
+  > "$engine_dir/chat-surface.json" \
+  || fail "staging the surface registration failed"
+
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$src/Cargo.toml" | head -1)"
+built_at="$(date -Iseconds)"
+jq -n \
+  --arg src "$src" \
+  --arg profile "$profile" \
+  --arg version "$version" \
+  --arg builtAt "$built_at" \
+  --arg binDir "$bin_dir" \
+  '{src: $src, profile: $profile, version: $version,
+    builtAt: $builtAt, binDir: $binDir,
+    binaries: ["browser-host", "browser-host-tools"],
+    registration: "chat-surface.json"}' \
+  > "$receipt"
+
+tools_out="$("$bin_dir/browser-host" tools 2>/dev/null || echo '')"
+[[ -n $tools_out ]] || fail "installed browser-host binary does not answer 'browser-host tools' — build product is not runnable here"
+
+jq -n \
+  --arg src "$src" \
+  --arg profile "$profile" \
+  --arg version "$version" \
+  --arg binDir "$bin_dir" \
+  '{ok: true, src: $src, profile: $profile, version: $version, binDir: $binDir}'

@@ -257,6 +257,45 @@ def _scan_roots():
     return roots
 
 
+def load_lane_registration():
+    """The browser-host surface's registration (SOM-DOC-11049:
+    the Tessera harness's browser vector), which does not
+    live in a plugin dir: the engine install stages a copy in
+    this panel's state dir (browser-engine/, its adapter
+    rewritten to the engine layout), and a source checkout
+    carries the original. First hit wins; browserlib holds
+    the same candidates for the lane's own work — this is
+    the discovery half of that seam, kept here because
+    discovery is this module's job and browserlib imports
+    this module, not the reverse."""
+    staged = os.path.join(conversation_state_dir(),
+                          "browser-engine", "chat-surface.json")
+    try:
+        with open(staged, "r", encoding="utf-8") as fh:
+            reg = json.load(fh)
+    except (OSError, ValueError):
+        reg = None
+    if isinstance(reg, dict) and not validate_registration(reg):
+        reg = dict(reg)
+        reg["_root"] = os.path.dirname(staged)
+        reg["_path"] = staged
+        if reg.get("surface") == "browser-host":
+            return reg
+    candidates = []
+    override = os.environ.get("BROWSER_HOST_SRC")
+    if override:
+        candidates.append(override)
+    candidates.append(os.path.join(os.path.expanduser("~"),
+                                   "workspace", "browser-host"))
+    candidates.append(os.path.normpath(os.path.join(
+        plugin_dir(), "..", "..", "browser-host")))
+    for root in candidates:
+        reg = load_registration(root)
+        if reg and reg.get("surface") == "browser-host":
+            return reg
+    return None
+
+
 def discover_registrations():
     """All valid registrations, keyed by surface id. This
     tree's own registration loads first and cannot be shadowed
@@ -279,6 +318,9 @@ def discover_registrations():
             reg = load_registration(root)
             if reg and reg["surface"] not in found:
                 found[reg["surface"]] = reg
+    lane = load_lane_registration()
+    if lane and lane["surface"] not in found:
+        found[lane["surface"]] = lane
     return found
 
 

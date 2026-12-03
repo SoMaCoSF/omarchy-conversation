@@ -1029,3 +1029,175 @@ Verified on the final bytes: working tree (sibling
 present, no skips) and a fresh clone of the pushed
 repo (mem-integration tests skipped, stated) both
 green.
+
+## v0.4.6 — the browser lane: the Tessera harness's browser vector (2026-12-03)
+
+Founder order, 2026-12-03 ~00:59 PT: build Chromium for
+the Tessera harness as the agent for the capabilities
+harvested from Aside — a Rust vector harness with Tessera
+agentic conversation capability. The crate half already
+existed (browser-host, SOM-DOC-11049). This release is
+the wiring: the conversation panel gains the browser as
+its agent tool lane. The vectored-harness doctrine, as
+built: the harness hosts, the crate is the vector, Rust
+all the way down. Aside is credited for the capability
+pattern (closed source; pattern only — no Aside code,
+no Aside runtime).
+
+### The seam
+
+```mermaid
+flowchart LR
+  ASK["bin/conversation-ask<br/>agent loop"] -->|"extract + validate"| BL["bin/browserlib.py<br/>lane library"]
+  BL -->|"spawn / socket"| BRK["bin/conversation-browser-broker<br/>per-session daemon"]
+  BRK -->|"stdio JSON-RPC<br/>tools/call"| TOOLS["browser-host-tools<br/>(the crate)"]
+  TOOLS -->|"CDP"| CHR["Chromium<br/>operator's own, throwaway profile"]
+  PROP["bin/conversation-proposal<br/>the tap"] -->|"issue token, then call"| BL
+  BL -->|"kind: tool records"| MEM["shared mem.jsonl"]
+```
+
+Process boundary only — no compile coupling. The broker
+owns one `browser-host-tools` process per conversation
+session (keyed by `$CONVERSATION_SESSION_ID`, default
+`default`), started on the first dispatched call, and
+stopped by the lane verb (`conversation-browser stop`)
+or reaped by an idle timeout
+(`$CONVERSATION_BROWSER_IDLE_SEC`, default 900). Wiring
+the panel's own session-end event to the stop verb is a
+named remainder, not built here — the idle reap is the
+bound on a leaked broker in this release.
+The crate's state (approval tokens, Chromium profile)
+lives under the conversation state dir
+(`browser-host-state/`); the Chromium profile is the
+crate's throwaway default — no real browser profile is
+ever touched.
+
+### The tool lane in the loop
+
+A turn addressed to the `browser-host` surface (or routed
+there) runs the lane: the model's reply is scanned for
+`chat-proposal` fences naming one of the eight declared
+tools. Extraction validates against the surface's
+registration — the closed set and each tool's declared
+argument shape, mirrored in `browserlib.TOOL_SPEC` from
+the crate's own tool definitions and cross-checked
+against the crate's `tools` listing and
+`chat-surface.json` by the suite. The risk class comes
+from the registration, never from the model's label: a
+block claiming `act` for `submit` still cards. An
+undeclared tool name is refused in the adapter, mirroring
+the crate's own refusal, and the refusal is receipted.
+
+Receipts are `tool` records in the shared log:
+`{surface: "conversation", toolSurface: "browser-host",
+parent, turn, via, tool, args, outcome}`. Dispatched
+calls parent to the broker session's UUID (minted by the
+broker, PROVISIONAL); a call refused before any dispatch
+parents to the turn itself — no session existed, and the
+record does not pretend one did. `via` is `loop`, `tap`,
+`verb`, or `adapter`. Act-class calls dispatch in order
+and their outcomes feed ONE feedback round back to the
+model (at most two model rounds per ask; a failed second
+round keeps the first reply). Outcomes are summarized
+before they are recorded, displayed, or fed back — the
+raw outcome never leaves `dispatch()`: screenshot bytes
+become a capture file under `captures/` (the name rides
+the record), page text is truncated with its true length
+kept, token values are dropped by key name wherever they
+nest, and URL query strings are scrubbed (a GET form
+echoes its fields — credentials included — into the
+landing URL the crate reports; scheme, host and path are
+the evidence, the query is not recorded).
+
+### The approval path — two locks
+
+`submit` and `fill_credentials` never dispatch from the
+loop. They become approval cards on the ask record
+(proposals with the lane's run verb,
+`bin/conversation-browser`). The tap
+(`conversation-proposal run`) is lock 1: it re-validates
+the card against the live registration and the declared
+risk, issues a one-shot token through the crate's own
+`approve` CLI, and dispatches with it. The crate's gate
+is lock 2: it consumes the token before acting, and
+refuses — with its receipt — when no token, a forged
+token, or a spent token is presented. The lane verb
+enforces the panel side directly too: `call submit`
+without `--token` is refused at the panel gate (exit 2)
+and receipted; with a token the crate still decides
+(exit 3 on its refusal). A card runs once; a second tap
+refuses as already-ran.
+
+### Credentials — the seam stays honest
+
+`fill_credentials` dispatches only against the crate's
+fixture seam in this build: the crate's `FixtureFiller`
+fills dummy values (`fixture-user` / `fixture-pass`),
+and its report carries field selectors and statuses
+only. No real credential source is invented, and no
+credential value is ever recorded (the suite asserts the
+fixture password appears nowhere in the log, including
+via the submit outcome's landing URL). **The production
+credential seam is the named next step, and it is the
+operator's call**: a filler behind the crate's
+`CredentialFiller` trait that resolves credentials
+outside the model and outside this panel (the Aside
+pattern: the vault autofills, the agent never sees a
+value). Until that call is made, the lane's credential
+capability is fixture-grade and says so.
+
+### Distribution — stated, not faked
+
+`bin/conversation-browser-install` follows forma's
+engine-install shape: it builds the crate from source
+and stages `browser-host` + `browser-host-tools` under
+the conversation state dir's `browser-engine/bin/`, with
+the crate's `chat-surface.json` staged beside them (its
+adapter rewritten to the staged CLI), plus an
+`install.json` receipt; the staged `tools` listing is
+verified before the verb reports success. Where cargo
+does not exist the verb refuses and names the remedy —
+the rustup toolchain is the operator's install; this
+plugin does not install toolchains (the operator's box
+grades cargo MISSING in preflight today, so on the box
+the lane is absent until the toolchain lands or the
+engine is staged from a build machine). Binary
+resolution order: `$BROWSER_HOST_TOOLS` (set-but-invalid
+grades absent, no fallthrough) → the staged engine → a
+source checkout's `target/` (release, then debug) → PATH.
+When no binary resolves, the lane grades ABSENT with its
+reason — the probe reports it, browser-addressed turns
+state it in their meta event, and every proposed call is
+refused in the adapter with the reason receipted. The
+conversation never pretends the lane exists. A
+prebuilt-binary route (release artifacts on the crate's
+repo, fetched by the install verb) would remove the
+cargo requirement on the box; it is recorded here as a
+proposal, not built — the crate has no repo yet, and
+creating one is the operator's call.
+
+### Proof
+
+`tests/test_browser_lane.py` (12 tests): validation and
+extraction units (undeclared names, token smuggling,
+mislabeled risk); the spec mirror cross-checked against
+the crate's registration and live tool listing; the
+broker against a fake tools server (receipts, the crate
+gate's refusal riding the wire, the panel gate refusing
+before the wire); the install verb's cargo-absent
+refusal; and a real end-to-end run — the install verb
+stages the engine from the crate tree, a scripted model
+drives open → click → type in round one and read_text →
+screenshot in the feedback round against a local fixture
+page, the undeclared tool is refused in the adapter,
+submit and fill_credentials card instead of running,
+both gates refuse on their own side of the wire, the
+taps then run fill + submit through both locks (the
+fixture records the submission; the fixture password
+appears nowhere in the log), a second tap refuses, and
+the lane-absent case grades and refuses with its reason.
+Full suite on the final bytes: 97 tests green (85
+conversation + 12 lane); the crate's own suite stays
+green (4). Model competence at tool-calling is graded
+separately — this release proves the lane, not the
+small local model's driving.

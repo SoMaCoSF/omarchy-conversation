@@ -27,6 +27,15 @@ says so, by name. A destructive proposal never runs from
 here, whatever its surface (§3: off by default, and no
 instance here enables it).
 
+ONE named exception, the browser lane (SOM-DOC-11049): the
+browser-host surface's tool cards run from here, through
+bin/conversation-browser's lane, because the hub hosts the
+browser vector — this panel IS that surface's run-by-record
+path. A sensitive tool's tap issues the crate's one-shot
+approval token first (the tap is lock 1; the crate's gate
+is lock 2), and the lane receipts the call as a tool
+record. No other routed or destructive proposal runs.
+
 Output: one JSON object. Exit 0 when the proposal ran (the
 note carries the run verb's own exit); 2 for every refusal,
 with the reason in the object. The run itself never fails
@@ -86,6 +95,84 @@ def append_note(text, record_id, index, exit_code, surface):
     return note
 
 
+def run_browser(record_id, index, prop, surface):
+    """A browser tool card's tap (SOM-DOC-11049): the
+    browser-host surface's proposals run from here, through
+    the lane — the hub hosts the browser vector, so its
+    run-by-record path is this panel's, by the surface's
+    own registration. The tap IS the panel-side approval
+    (lock 1): for a sensitive tool the verb first issues a
+    one-shot token through the crate CLI, then dispatches
+    with it; the crate's gate (lock 2) consumes the token
+    before acting. Without this tap nothing sensitive is
+    ever dispatched — the ask loop itself only runs
+    act-class calls and cards the rest. The call and its
+    outcome are receipted as a tool record by the lane;
+    the run's note lands here as for every proposal."""
+    import browserlib as bl
+    reg = bl.load_lane_registration()
+    tools = bl.declared_tools(reg)
+    name = prop.get("kind")
+    if name not in tools:
+        return refuse("tool %r is not in the browser lane's "
+                      "declared set" % (name,))
+    if prop.get("risk") != tools[name]["risk"]:
+        return refuse("the recorded proposal's risk does not "
+                      "match the declared class for %s" % name)
+    payload = prop.get("payload")
+    if payload is None:
+        payload = {}
+    ok, problem = bl.validate_call(name, payload, reg)
+    if not ok:
+        return refuse("the recorded call no longer "
+                      "validates — %s" % problem)
+    if already_ran(record_id, index):
+        return refuse("that proposal already ran — a tap "
+                      "executes one proposal once")
+    resolved = bl.resolve_binaries()
+    if not resolved["present"]:
+        return refuse(resolved["reason"])
+    try:
+        key = bl.session_key()
+    except ValueError as exc:
+        return refuse(str(exc))
+    args = dict(payload)
+    if tools[name]["risk"] == "destructive":
+        try:
+            token = bl.issue_token()
+        except RuntimeError as exc:
+            return refuse("approval could not be issued — %s"
+                          % exc)
+        args["approval_token"] = token
+    try:
+        outcome, trecord = bl.dispatch(key, name, args,
+                                       turn=record_id, via="tap")
+    except RuntimeError as exc:
+        return refuse("browser dispatch failed — %s" % exc)
+    summary = bl._summarize_outcome(outcome)
+    if outcome.get("ok"):
+        detail = json.dumps(summary.get("result") or {},
+                            ensure_ascii=False)[:160]
+        text = "browser %s ran — %s" % (name, detail)
+        exit_code = 0
+    elif outcome.get("refused"):
+        reason = (summary.get("receipt") or {}).get("reason") \
+            or "the crate's gate refused"
+        text = "browser %s refused at the crate's gate — %s" \
+            % (name, reason)
+        exit_code = 3
+    else:
+        text = "browser %s errored — %s" % (
+            name, summary.get("error") or "unknown error")
+        exit_code = 1
+    note = append_note(text, record_id, index, exit_code, surface)
+    print(json.dumps({"ok": bool(outcome.get("ok")),
+                      "ran": name, "exit": exit_code,
+                      "note": text, "noteId": note["id"],
+                      "toolRecordId": trecord["id"]}))
+    return 0
+
+
 def run(record_id, index):
     record = find_record(record_id)
     if record is None:
@@ -97,6 +184,10 @@ def run(record_id, index):
         return refuse("no proposal %s on that record" % (index,))
     prop = proposals[index]
     surface = body.get("surface") or lib.SURFACE
+
+    if surface == "browser-host" \
+            or prop.get("runVerb") == "bin/conversation-browser":
+        return run_browser(record_id, index, prop, surface)
 
     if prop.get("risk") == "destructive":
         return refuse("destructive proposals do not run from "

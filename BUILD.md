@@ -909,3 +909,54 @@ rebuilt per the established construction (head block with
 Version: 0.4.0 + this tree's README intact below it).
 The fleet index (SoMaCoSF/somacomarchy-plugins) gained
 the 0.4.0 row in the same act.
+
+## Landing — v0.4.1 in its repo (2026-12-02)
+
+Pushed the same evening, on the device finding recorded in
+the v0.4.1 section above (the founder's box graded a real
+preflight update `unknown` on a stale fetch; this panel's
+check carried the same veto): SoMaCoSF/omarchy-conversation
+main @ `84782b1873af65f94ad93e52db3332dc1f7cd04e`
+(git ls-remote == local HEAD). The dist zip was rebuilt from
+the final tree (116,569 B) and verified byte-identical per
+file (27/27) before landing; suite 85/85 run from the tree,
+from the staged landed bytes, and from a fresh clone of the
+pushed copy. The landing commit carries exactly the eight
+fix files; no `__pycache__` (cleaned before the add this
+time). The repo README's first screen was rebuilt with
+Version: 0.4.1 per the established construction. The fleet
+index (SoMaCoSF/somacomarchy-plugins) gained the 0.4.1 row
+in the same act, alongside the preflight row's move to
+0.2.0.
+
+## v0.4.2 — container migration (SOM-DOC-11056, 2026-12-02)
+
+The conversation surface becomes containable under the panel
+container (SOM-DOC-11054 §3/§9): by ADDITION only — the
+standalone panel is byte-unchanged and keeps working as it
+did.
+
+- `chat-surface.json` gains a `container` section: content
+  component `Content.qml`; capabilities [capture, detach,
+  duplicate, artifacts, chat] (the CT13 closed set); artifact
+  declarations (verdicts.jsonl from this surface's state dir;
+  the captures folder's PNGs); a keys declaration with the
+  one binding true in both seats (Enter sends the ask).
+- `Content.qml` (new): the loadable component the container
+  instantiates. It owns no window and no header; it renders
+  this surface's context boxes from its own Probe and verbs —
+  serve state and model, the thread's standing, the settings
+  the ask path uses, this panel's identity — and its docs
+  seat. The chat itself is not re-implemented: contained,
+  the surface's chat is the container's docked conversation
+  box (CT25), bound to the instance and sending through
+  bin/conversation-ask. The component receives the instance
+  context through its `containerContext` property.
+- manifest version 0.4.1 → 0.4.2; the suite's version pin
+  moved with it. Suite: 85/85 green on the migrated bytes
+  (test_conformance 21, test_conversation 44, test_update
+  20 — the 0.4.1 baseline, kept whole). One earlier run of
+  the suite flaked once (a single failure in a background
+  run, not reproduced); two full re-runs on the final bytes
+  are green. QML rendering of Content.qml is UNVERIFIED
+  until the box, the fleet's standing grade.

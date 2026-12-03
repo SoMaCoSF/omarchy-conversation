@@ -1,1 +1,59 @@
-{"adapter":"bin/conversation-context","decisionClasses":[{"backend":"jevie","class":"surface-route","deciders":["rule","typed","human"],"options":["conversation"],"safeDefault":"conversation"}],"description":"general chat with the local model; machine context and fleet memory","displayName":"Conversation","modes":["plain","machine"],"proposalKinds":["capture"],"surface":"conversation","threadKey":"conversation"}
+{
+ "adapter": "bin/conversation-context",
+ "container": {
+  "artifacts": [
+   {
+    "label": "Verdicts",
+    "location": "stateDir",
+    "pattern": "verdicts.jsonl",
+    "stateKey": "conversation"
+   },
+   {
+    "label": "Captures",
+    "location": "capturesDir",
+    "pattern": "*.png"
+   }
+  ],
+  "capabilities": [
+   "capture",
+   "detach",
+   "duplicate",
+   "artifacts",
+   "chat"
+  ],
+  "content": "Content.qml",
+  "keys": [
+   {
+    "action": "ask",
+    "gloss": "Send the ask (in the input field)",
+    "key": "Enter"
+   }
+  ]
+ },
+ "decisionClasses": [
+  {
+   "backend": "jevie",
+   "class": "surface-route",
+   "deciders": [
+    "rule",
+    "typed",
+    "human"
+   ],
+   "options": [
+    "conversation"
+   ],
+   "safeDefault": "conversation"
+  }
+ ],
+ "description": "general chat with the local model; machine context and fleet memory",
+ "displayName": "Conversation",
+ "modes": [
+  "plain",
+  "machine"
+ ],
+ "proposalKinds": [
+  "capture"
+ ],
+ "surface": "conversation",
+ "threadKey": "conversation"
+}

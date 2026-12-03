@@ -1,45 +1,45 @@
 {
-  "author": "SoMaCoSF",
-  "barWidget": {
-    "aliases": [
-      "chat",
-      "conversation"
-    ],
-    "allowMultiple": false,
-    "category": "AI",
-    "defaultSection": "right",
-    "defaults": {
-      "refreshIntervalSec": 15
-    },
-    "description": "Conversation state: the loaded model's id while the Tessera server answers, dimmed when it is down. Click summons the Conversation panel.",
-    "displayName": "Conversation",
-    "schema": [
-      {
-        "defaultValue": 15,
-        "key": "refreshIntervalSec",
-        "label": "Refresh interval (seconds)",
-        "max": 300,
-        "min": 5,
-        "step": 5,
-        "type": "integer"
-      }
-    ]
-  },
-  "description": "The talk surface for the local Tessera model, split out of the Tessera installer/control panel: a thread-aware conversation panel. Each ask sends the recent exchanges from the shared memory log as prior messages (depth is a panel setting), replies stream into the thread, and every setting (max tokens, history depth, machine context, expanded window) is a panel control persisted by the panel itself — no file editing. It drives the same serving contract as the Tessera panel (the serve guard's port file, GET /v1/models, POST /v1/chat/completions on loopback) and starts nothing: the server lifecycle stays with somacomarchy.tessera, and when the server is down this panel says so and names the route to start it. Tabs (v0.2.0) carry capabilities in the Imbue grammar: Chat, plus Capture — screen captures through the stack's own Omasnap route into a captures folder in the pictures dir, one imbuuid-mem record per capture; the loaded model is text-only, so a capture is the human's artifact, not model input. State and Docs tabs (v0.3.0): the State tab renders the panel's own truth (identity, update standing, footprint, record counts, last verdicts) and hosts the in-panel Update button of the fleet update contract (SOM-DOC-11016) — check, snapshot outside the plugins dir, install, one verdict; a build ahead of the published one is never overwritten. The Docs tab reads the files this tree ships (README, BUILD record, chat-contract excerpts) as plain text. Chat-contract conformance (v0.4.0): the panel registers itself in chat-surface.json, routes each ask through the surface-route decision seam (rule, typed stub, the selector's pick, safe default — every decision receipted into the thread), assembles context through the adapter seam (routed adapter, memory context, history), and renders typed proposal cards whose Run tap is the person's act, never the model's.",
-  "entryPoints": {
-    "barWidget": "BarWidget.qml",
-    "panel": "Panel.qml",
-    "service": "Service.qml"
-  },
-  "id": "somacomarchy.conversation",
-  "keepLoaded": true,
-  "kinds": [
-    "service",
-    "bar-widget",
-    "panel"
+ "author": "SoMaCoSF",
+ "barWidget": {
+  "aliases": [
+   "chat",
+   "conversation"
   ],
-  "license": "MIT",
-  "name": "Conversation",
-  "schemaVersion": 1,
-  "version": "0.4.1"
+  "allowMultiple": false,
+  "category": "AI",
+  "defaultSection": "right",
+  "defaults": {
+   "refreshIntervalSec": 15
+  },
+  "description": "Conversation state: the loaded model's id while the Tessera server answers, dimmed when it is down. Click summons the Conversation panel.",
+  "displayName": "Conversation",
+  "schema": [
+   {
+    "defaultValue": 15,
+    "key": "refreshIntervalSec",
+    "label": "Refresh interval (seconds)",
+    "max": 300,
+    "min": 5,
+    "step": 5,
+    "type": "integer"
+   }
+  ]
+ },
+ "description": "The talk surface for the local Tessera model, split out of the Tessera installer/control panel: a thread-aware conversation panel. Each ask sends the recent exchanges from the shared memory log as prior messages (depth is a panel setting), replies stream into the thread, and every setting (max tokens, history depth, machine context, expanded window) is a panel control persisted by the panel itself \u2014 no file editing. It drives the same serving contract as the Tessera panel (the serve guard's port file, GET /v1/models, POST /v1/chat/completions on loopback) and starts nothing: the server lifecycle stays with somacomarchy.tessera, and when the server is down this panel says so and names the route to start it. Tabs (v0.2.0) carry capabilities in the Imbue grammar: Chat, plus Capture \u2014 screen captures through the stack's own Omasnap route into a captures folder in the pictures dir, one imbuuid-mem record per capture; the loaded model is text-only, so a capture is the human's artifact, not model input. State and Docs tabs (v0.3.0): the State tab renders the panel's own truth (identity, update standing, footprint, record counts, last verdicts) and hosts the in-panel Update button of the fleet update contract (SOM-DOC-11016) \u2014 check, snapshot outside the plugins dir, install, one verdict; a build ahead of the published one is never overwritten. The Docs tab reads the files this tree ships (README, BUILD record, chat-contract excerpts) as plain text. Chat-contract conformance (v0.4.0): the panel registers itself in chat-surface.json, routes each ask through the surface-route decision seam (rule, typed stub, the selector's pick, safe default \u2014 every decision receipted into the thread), assembles context through the adapter seam (routed adapter, memory context, history), and renders typed proposal cards whose Run tap is the person's act, never the model's.",
+ "entryPoints": {
+  "barWidget": "BarWidget.qml",
+  "panel": "Panel.qml",
+  "service": "Service.qml"
+ },
+ "id": "somacomarchy.conversation",
+ "keepLoaded": true,
+ "kinds": [
+  "service",
+  "bar-widget",
+  "panel"
+ ],
+ "license": "MIT",
+ "name": "Conversation",
+ "schemaVersion": 1,
+ "version": "0.4.2"
 }

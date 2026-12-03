@@ -206,10 +206,19 @@ def port_file():
 # surface's own slice of the cumulative ledger (usage-ledger.json
 # in the conversation state dir, one ledger keyed by surface) on
 # every completed ask. The same posture as Omarchy's own
-# per-agent collectors. Behind the tracker's presence: no plugin
-# seated and no infomarchy state dir, no write happens, the ask
-# is unaffected, and the skip is the receipt that rides the ask's
-# record and the done event.
+# per-agent collectors.
+#
+# RECORD FIRST (founder correction, 2026-12-03): the record is
+# kept BY MODEL, for this and all models, at the Infomarchy
+# level whether or not the tracker plugin is seated — a record
+# that only exists when the desk is enabled is not a record.
+# So there is NO presence gate here: every completed ask folds
+# into its surface's ledger and rewrites that surface's
+# projection file, unconditionally. Seating controls only
+# readership — whether anything on the desk reads the file —
+# never whether the record exists. The receipt (written, or
+# the reason it could not be) rides the ask's record and the
+# done event, and a failed write never fails the ask.
 #
 # The per-surface id rule: the collector keys each row by
 # FILENAME STEM, capped at 32 chars (agentsUsage:
@@ -225,15 +234,6 @@ def port_file():
 # "somacomarchy-conversation-conver").
 INFOMARCHY_USAGE_PREFIX = "somacomarchy-conversation-"
 _STEM_CAP = 32
-
-
-def infomarchy_present():
-    config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
-        os.path.expanduser("~"), ".config")
-    plugin = os.path.join(config_home, "omarchy", "plugins",
-                          "nixfred.infomarchy")
-    return os.path.isdir(plugin) or os.path.isdir(
-        os.path.join(state_home(), "infomarchy"))
 
 
 def infomarchy_usage_id(surface):
@@ -278,8 +278,6 @@ def record_infomarchy_usage(model, usage, budget=None,
     estimate, window, answer budget). The entry is a window
     meter, not a subscription limit, and the status text says
     the totals are local lane totals."""
-    if not infomarchy_present():
-        return {"written": False, "reason": "tracker absent"}
     if not isinstance(usage, dict):
         return {"written": False,
                 "reason": "lane reported no usage"}

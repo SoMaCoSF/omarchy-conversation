@@ -1749,3 +1749,62 @@ failure did not recur — the pristine baseline re-ran 134 OK
 the same way before any edit. The fleet index row
 (somacomarchy-plugins) moves to 0.4.10 in the same act —
 WITNESS's act, not this build's.
+
+## v0.4.11 — the Infomarchy record, record-first (2026-12-03)
+
+One correction, one verb. The founder's ruling (2026-12-03):
+the record is kept BY MODEL, for this and all models, at the
+Infomarchy level whether or not the tracker plugin is seated
+— a record that only exists when the desk is enabled is not
+a record. On the founder's box `nixfred.infomarchy` is
+DISABLED, so v0.4.10's presence gate meant asks there
+recorded nothing at all.
+
+- **The gate is gone.** `record_infomarchy_usage` in
+  `bin/conversation-ask` no longer calls
+  `infomarchy_present()` (the helper is deleted; it had no
+  other caller): on every completed ask it ALWAYS folds the
+  lane usage into the surface's slice of the cumulative
+  ledger and ALWAYS rewrites that surface's projection file
+  under `$XDG_STATE_HOME/omarchy/agents/usage/` (the write
+  path still creates the agents-usage dir). Seating controls
+  only readership — whether anything on the desk reads the
+  file — never whether the record exists. The writer's
+  header comment now states the record-first posture.
+- **By model, verified.** The model argument still comes
+  from the lane's card — `fetch_model_card(port)` →
+  `card["id"]` in `main()` — and the per-surface ledger keys
+  by that model, so `todayTokensByModel` / `modelUsage`
+  carry every model the surface has run, with separated
+  totals.
+- **Receipts unchanged otherwise.** A lane reporting no
+  usage receipts `lane reported no usage` without writing; a
+  failed write receipts its OS reason; neither ever fails
+  the ask.
+- **Fixtures** (tests/test_conversation.py): the
+  absent-tracker fixture is inverted — with NO tracker
+  seated, both surfaces' projections are written with
+  correct totals and `written: true` receipts on the events
+  and the ask records. NEW `TestInfomarchyTwoModels`: two
+  completed asks on ONE surface under two model ids
+  (`fake-model-1` 700/300, `fake-model-2` 100/50) produce
+  both keys in the surface's `todayTokensByModel`
+  ({fake-model-1: 1000, fake-model-2: 150}) and
+  `modelUsage`, and the REAL collector at the pin
+  (~/workspace/harvest/infomarchy/pin-13cc1f9, the existing
+  readback pattern) reads the row back with both model rows
+  at their separated today/lifetime totals. The
+  two-surfaces-two-projections fixture stays green.
+- **Tree sweep** (bin/, excluding *.bk-* and __pycache__):
+  the only other POST to /v1/chat/completions is
+  `bin/conversation-lane`'s talk check — a bounded probe
+  ("Reply with one word: ready", max_tokens 32), NOT a user
+  ask, and it records no usage. `bin/conversation-browser`
+  POSTs nothing itself; the browser lane's follow-up rounds
+  ride `conversation-ask`'s own turn inside
+  `run_browser_lane` (their `_usage2` is not folded
+  separately — the completed ask records the first round's
+  usage, as before). `bin/conversation-channel` issues its
+  instruction through `bin/conversation-ask` (via
+  channellib), so channel asks record exactly like panel
+  asks. `bin/conversation-decide` POSTs nothing.

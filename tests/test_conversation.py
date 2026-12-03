@@ -721,7 +721,7 @@ class TestManifestDoors(unittest.TestCase):
     def test_version_kinds_and_entry_points(self):
         m = self.manifest()
         self.assertEqual(m["id"], "somacomarchy.conversation")
-        self.assertEqual(m["version"], "0.4.10")
+        self.assertEqual(m["version"], "0.4.11")
         self.assertEqual(m["kinds"], ["service", "bar-widget", "panel"])
         self.assertEqual(m["entryPoints"]["barWidget"], "BarWidget.qml")
         self.assertEqual(m["entryPoints"]["panel"], "Panel.qml")
@@ -1127,6 +1127,36 @@ class UsageWindowConversation(UsageConversation):
     window = 4096
 
 
+class TwoModelUsageConversation(UsageConversation):
+    """UsageConversation whose model card names a DIFFERENT
+    model per ask: the fixture flips the class-level
+    current_model between asks, and each model reports its
+    own usage payload, so one surface's ledger must key the
+    two asks under two model ids with separated totals."""
+
+    current_model = "fake-model-1"
+    usage_by_model = {
+        "fake-model-1": {"prompt_tokens": 700,
+                         "completion_tokens": 300,
+                         "total_tokens": 1000},
+        "fake-model-2": {"prompt_tokens": 100,
+                         "completion_tokens": 50,
+                         "total_tokens": 150},
+    }
+
+    def do_GET(self):
+        if self.path == "/v1/models":
+            self._send_json({"data": [{
+                "id": type(self).current_model}]})
+            return
+        FakeTessera.do_GET(self)
+
+    def do_POST(self):
+        type(self).usage_payload = dict(
+            self.usage_by_model[type(self).current_model])
+        UsageConversation.do_POST(self)
+
+
 # The fixture seam verbs: the decide stub routes an explicit
 # "draw:" address prefix to the (short-id) draw surface and
 # everything else to conversation, through the ask's own env
@@ -1163,8 +1193,9 @@ print(json.dumps({"emissions": [], "history": [],
 class InfomarchyCase(EnvCase):
     """Base for the Infomarchy tie-in fixtures: the usage lane
     on a port file, isolated XDG state/config homes (the
-    tracker-presence gate and the usage dir both resolve
-    there), and the fixture seam verbs above."""
+    usage dir resolves there; seating the tracker there is
+    possible but, record-first, never required for a write),
+    and the fixture seam verbs above."""
 
     handler = UsageConversation
 
@@ -1281,8 +1312,9 @@ class TestInfomarchyUsage(InfomarchyCase):
     ask folds its lane usage into the projection Infomarchy's
     collector reads — one file per surface under
     <XDG_STATE_HOME>/omarchy/agents/usage/, normalizeUsage's
-    shape — behind the tracker's presence. Absent tracker: the
-    asks are unaffected and the skips are receipted."""
+    shape. RECORD FIRST (v0.4.11): the write is unconditional —
+    seating controls only readership, so an absent tracker
+    still writes, and the receipts say so."""
 
     def test_surface_id_rule(self):
         # A short, filename-safe surface rides whole.
@@ -1361,25 +1393,45 @@ class TestInfomarchyUsage(InfomarchyCase):
         self.assertEqual(
             self.ask_records()[-1]["body"]["infomarchy"], receipt_c)
 
-    def test_absent_tracker_skips_and_receipts(self):
+    def test_absent_tracker_still_writes_and_receipts(self):
+        # RECORD FIRST: no tracker is seated in this fixture
+        # (seat_tracker is never called) — each surface's
+        # projection is still written, with correct totals,
+        # and the receipts on the events and the ask records
+        # say written, because a record that only exists when
+        # the desk is enabled is not a record.
         rc, events = self.run_main("first question")
         self.assertEqual(rc, 0)
         self.assertEqual(events[-1]["event"], "done")
-        self.assertEqual(events[-1]["infomarchy"],
-                         {"written": False,
-                          "reason": "tracker absent"})
+        receipt_a = events[-1]["infomarchy"]
+        self.assertTrue(receipt_a["written"], receipt_a)
+        self.assertEqual(receipt_a["file"],
+                         self.usage_path("conversation"))
+        self.assertEqual(receipt_a["inputTokens"], 700)
+        self.assertEqual(receipt_a["outputTokens"], 300)
         rc, events = self.run_main("draw: sketch the flange")
         self.assertEqual(events[-1]["event"], "done")
-        self.assertEqual(events[-1]["infomarchy"],
-                         {"written": False,
-                          "reason": "tracker absent"})
-        self.assertFalse(os.path.exists(self.usage_dir()))
+        receipt_b = events[-1]["infomarchy"]
+        self.assertTrue(receipt_b["written"], receipt_b)
+        self.assertEqual(receipt_b["file"], self.usage_path("draw"))
+
+        proj_a = self.projection("conversation")
+        self.assertEqual(proj_a["todayTotalTokens"], 1000)
+        self.assertEqual(proj_a["todayTokensByModel"],
+                         {"fake-model-1": 1000})
+        self.assertEqual(proj_a["modelUsage"], {"fake-model-1": {
+            "inputTokens": 700, "outputTokens": 300,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0}})
+        proj_b = self.projection("draw")
+        self.assertEqual(proj_b["todayTotalTokens"], 1000)
+        self.assertEqual(proj_b["totalPrompts"], 1)
         records = self.ask_records()
         self.assertEqual(len(records), 2)
         for record in records:
-            self.assertEqual(record["body"]["infomarchy"],
-                             {"written": False,
-                              "reason": "tracker absent"})
+            self.assertTrue(
+                record["body"]["infomarchy"]["written"],
+                record["body"]["infomarchy"])
 
     def test_no_window_totals_only(self):
         # The plain lane reports no capacity: the projection
@@ -1448,6 +1500,72 @@ class TestInfomarchyCollector(InfomarchyCase):
         self.assertEqual(row_a["usageStatusText"],
                          proj["usageStatusText"])
         self.assertIn("of 4,096 window", row_a["usageStatusText"])
+
+
+class TestInfomarchyTwoModels(InfomarchyCase):
+    """By-model completeness, record-first (v0.4.11): two
+    completed asks on ONE surface under two different model
+    ids produce BOTH keys in that surface's todayTokensByModel
+    and modelUsage with separated totals — and the REAL pin
+    collector reads the row back with both model rows. No
+    tracker is seated: the record exists regardless."""
+
+    handler = TwoModelUsageConversation
+
+    def setUp(self):
+        super().setUp()
+        TwoModelUsageConversation.current_model = "fake-model-1"
+
+    def test_two_models_one_surface_both_keys_and_collector(self):
+        rc, events = self.run_main("first question")
+        self.assertEqual(events[-1]["event"], "done")
+        receipt_a = events[-1]["infomarchy"]
+        self.assertTrue(receipt_a["written"], receipt_a)
+        self.assertEqual(receipt_a["model"], "fake-model-1")
+        self.assertEqual(receipt_a["inputTokens"], 700)
+        self.assertEqual(receipt_a["outputTokens"], 300)
+
+        TwoModelUsageConversation.current_model = "fake-model-2"
+        rc, events = self.run_main("second question")
+        self.assertEqual(events[-1]["event"], "done")
+        receipt_b = events[-1]["infomarchy"]
+        self.assertTrue(receipt_b["written"], receipt_b)
+        self.assertEqual(receipt_b["model"], "fake-model-2")
+        self.assertEqual(receipt_b["inputTokens"], 100)
+        self.assertEqual(receipt_b["outputTokens"], 50)
+
+        proj = self.projection("conversation")
+        self.assertEqual(proj["totalPrompts"], 2)
+        self.assertEqual(proj["todayTotalTokens"], 1150)
+        self.assertEqual(proj["todayTokensByModel"], {
+            "fake-model-1": 1000, "fake-model-2": 150})
+        self.assertEqual(proj["modelUsage"], {
+            "fake-model-1": {
+                "inputTokens": 700, "outputTokens": 300,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 0},
+            "fake-model-2": {
+                "inputTokens": 100, "outputTokens": 50,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 0}})
+
+        snapshot = self.collector_snapshot()
+        usage = snapshot["ai"]["usage"]
+        row = usage[ask.infomarchy_usage_id("conversation")]
+        self.assertEqual(row["name"],
+                         "Conversation · conversation")
+        self.assertTrue(row["hasTokenData"])
+        models = {m["id"]: m for m in row["models"]}
+        self.assertEqual(sorted(models),
+                         ["fake-model-1", "fake-model-2"])
+        self.assertEqual(models["fake-model-1"]["todayTokens"],
+                         1000)
+        self.assertEqual(models["fake-model-1"]["lifetimeTokens"],
+                         1000)
+        self.assertEqual(models["fake-model-2"]["todayTokens"],
+                         150)
+        self.assertEqual(models["fake-model-2"]["lifetimeTokens"],
+                         150)
 
 
 if __name__ == "__main__":

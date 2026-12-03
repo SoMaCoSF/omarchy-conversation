@@ -1615,3 +1615,117 @@ in both places. Neither is a regression of this build; both
 predate it. The fleet index row (somacomarchy-plugins)
 moves to 0.4.9 in the same act — WITNESS's act, not this
 build's.
+
+## v0.4.10 — the window-aware ask + the Infomarchy token tie-in (2026-12-03)
+
+Two halves, one ask verb. The first half is the window
+arithmetic (landed in this tree's working state ahead of this
+build, recorded here with the version it ships in): the panel
+setting is the operator's ceiling, never a promise the lane
+can keep, so `bin/conversation-ask` does forma-chat's window
+arithmetic BEFORE the send — the model card's stated capacity
+(the model's whole context window) minus the estimated prompt
+the ask actually sends (context block + history exchanges per
+the depth setting + the ask, by the chars-per-token estimator)
+minus a margin bounds the effective completion budget; the
+budget `{setting, effective, capacity, promptEstimate,
+threadEstimate}` rides the meta / done events and the ask
+record; an ask whose prompt alone leaves less than the
+completion floor refuses pre-send with the numbers named (the
+thread's share named when the re-sent thread is the cause) and
+no POST made; a server refusal after a send surfaces the
+server's own words from its error body, never a bare
+"HTTP Error 400: Bad Request". Fixtures: the window lane
+(TestWindowClamp / TestWindowRefusal /
+TestServerWordsSurface — the founder's box configuration,
+8,192 setting + depth 8 against a 4,096 window).
+
+The second half is the founder's phase-4 direction
+(2026-12-03): token budgets and window pressure are the
+tracker's business. Infomarchy incorporation phase 4
+(SOM-DOC-11071) gives this verb the projection writer, forma's
+shape copied per tree: on every completed ask,
+`record_infomarchy_usage(model, usage, budget, surface)` folds
+the lane's usage into the surface's own slice of the
+cumulative ledger (`usage-ledger.json` in the conversation
+state dir, one ledger keyed by surface; day-roll into
+`recentDays` capped at 31; one session per local day with at
+least one completed ask, v1 grain) and rewrites that surface's
+projection whole, atomically (tmp + replace), in the pin
+collector's `normalizeUsage` shape (pin 13cc1f9: name, ready,
+limits, today/total prompts, sessions and tokens,
+todayTokensByModel, modelUsage with the cache fields at 0 —
+the lane reports none — modelSessions, recentDays,
+usageStatusText, updatedAt, plus schemaVersion + id). Cache
+fields are the named seam forma carries: if the lane ever
+reports cache tokens, the writer must learn the fields.
+
+```mermaid
+flowchart LR
+  ASK["conversation-ask<br/>completed ask (model, usage,<br/>budget, surface)"] --> LED["usage-ledger.json<br/>keyed by surface"]
+  LED --> P1["somacomarchy-conversation-c-8b34.json<br/>Conversation · conversation"]
+  LED --> P2["somacomarchy-conversation-draw.json<br/>Conversation · draw"]
+  P1 --> DIR["$XDG_STATE_HOME/omarchy/agents/usage/"]
+  P2 --> DIR
+  DIR --> COL["Infomarchy collector<br/>agentsUsage → normalizeUsage"]
+  COL --> CARD["USAGE & LIMITS card"]
+```
+
+- **Per-surface files.** The verb serves many surfaces, so
+  the file id is `somacomarchy-conversation-<surface>` and
+  the row name `Conversation · <surface>`. The collector keys
+  each row by filename stem, capped at 32 chars; the prefix
+  is 26, leaving 6 for the surface. A surface id that fits —
+  and is filename-safe — rides whole (`draw` →
+  `somacomarchy-conversation-draw`). A longer or unsafe id is
+  shortened to its first character + `-` + the first 4 hex of
+  the id's sha256, landing exactly on the cap
+  (`conversation` → `somacomarchy-conversation-c-8b34`): the
+  full surface still names the row and keys the ledger, and
+  two distinct surfaces never silently share one file the way
+  the collector's own truncation would collide them
+  (`conversation` and a hypothetical `converge-x` both
+  truncate to `somacomarchy-conversation-conver`).
+- **Presence gate.** The write happens only when the tracker
+  is seated — `~/.config/omarchy/plugins/nixfred.infomarchy`
+  or `$XDG_STATE_HOME/infomarchy` exists. Absent, the ask is
+  unaffected and the skip receipts on the ask record and the
+  done event as `{written: false, reason: "tracker absent"}`;
+  a lane reporting no usage receipts `"lane reported no
+  usage"` the same way; a failed write receipts its OS error
+  and never fails the ask.
+- **Window pressure, carried per surface.** When the ask's
+  budget knows capacity and promptEstimate, the projection's
+  `limits[]` is one entry — `{"label": "WINDOW · <model>",
+  "percent": round(promptEstimate/capacity, 4), "resetsAt":
+  ""}` (normalizeUsageLimit at the pin keeps only
+  label/title/percent/resetsAt; the percent is the prompt's
+  share of the window, a window meter, not a subscription
+  limit) — and `usageStatusText` is `last ask prompt
+  ~<promptEstimate> of <capacity> window · answer budget
+  <effective> · local lane totals, not subscription limits`
+  (comma-formatted; the budget clause omitted when effective
+  is None). The receipt gains `"pressure": {promptEstimate,
+  capacity, effective}`. No capacity: `limits: []` and the
+  totals-only status text (`local session totals from the
+  Tessera lane; not subscription limits`).
+- **Fixtures** (tests/test_conversation.py, the tree's
+  idiom): TestInfomarchyUsage — the id rule pinned (short
+  rides whole, long lands exactly on the cap, no truncation
+  collision); completed fixture asks on TWO surfaces (the
+  conversation default and a `draw:`-addressed turn through
+  the decide env seam — the fleet discovery cannot see a
+  second surface from this tree's layout, so the seam is
+  stubbed and stated in the test) write TWO projection files
+  with separate ledgers (a second conversation ask moves only
+  its own file); absent tracker → no files, asks complete,
+  skips receipted on event and record; no-capacity lane →
+  totals-only projection. TestInfomarchyCollector — the REAL
+  collector from the pin worktree (bun, collector-offline
+  preload, forma's invocation pattern) reads both projections
+  back as desk rows (names, per-model lifetime/today 1000)
+  AND the pressure as mapped on the conversation row:
+  limits[0].label `WINDOW · fake-model-1`, percent ≈
+  promptEstimate/4096, and the row's usageStatusText equal to
+  the projection's own. The collector test skips, stated,
+  when bun or the pin worktree is absent.

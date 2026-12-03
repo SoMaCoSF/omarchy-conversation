@@ -4,7 +4,13 @@
 # settings store (bin/conversation-state), the shared-log reader
 # (bin/conversation-mem) and the status probe
 # (bin/conversation-probe). VM-side and headless: a fake tesserax
-# server (stdlib http.server) stands in for the real one. QML
+# server (stdlib http.server) stands in for the real one. The
+# window fixtures (v0.4.10) stand the fake lane up with the
+# founder's box's exact behavior (window 4096 on the model card,
+# prompt + completion validated against it, refusals in the
+# server's own sentence): an 8192 / history-8 ask clamps and
+# succeeds, an un-fittable ask refuses pre-send with zero POSTs,
+# and a 400's body text reaches the failure line verbatim. QML
 # device rendering is not covered here and is graded UNVERIFIED
 # in BUILD.md.
 #
@@ -16,10 +22,12 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -342,6 +350,201 @@ class TestEndToEnd(EnvCase):
         self.assertEqual(events[-1]["reply"], "whole reply")
 
 
+class WindowLaneMixin:
+    """A lane with the founder's box's exact validation
+    (forma-chat's fixture shape): the model card reports
+    max_model_len = the window, and a POST is refused 400
+    when prompt + completion exceeds the window — the
+    prompt counted from the messages as received (content
+    chars over the same 4 chars/token), the refusal in the
+    server's own sentence. With always_refuse set, every
+    POST is refused with that sentence (the lane whose card
+    promises room its validation does not grant)."""
+
+    window = 4096
+    always_refuse = False
+    posts = 0
+    last_refusal = None
+
+    def do_GET(self):
+        if self.path == "/v1/models":
+            self._send_json({"data": [{
+                "id": "fake-model-1",
+                "max_model_len": self.window}]})
+            return
+        FakeTessera.do_GET(self)
+
+    def do_POST(self):
+        WindowLaneMixin.posts += 1
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length)
+        body = json.loads(raw or b"{}")
+        chars = sum(len(m.get("content") or "")
+                    for m in body.get("messages") or [])
+        prompt_tokens = -(-chars // 4)
+        completion = body.get("max_tokens") or 0
+        if self.always_refuse \
+                or prompt_tokens + completion > self.window:
+            message = ("This model's maximum context length "
+                       "is %d tokens. However, you requested "
+                       "%d tokens (%d in the messages, %d in "
+                       "the completion). Please reduce the "
+                       "length of the messages or completion."
+                       % (self.window,
+                          prompt_tokens + completion,
+                          prompt_tokens, completion))
+            WindowLaneMixin.last_refusal = message
+            data = json.dumps({"error": {
+                "message": message,
+                "type": "invalid_request_error"}}).encode("utf-8")
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        self.rfile = io.BytesIO(raw)
+        FakeTessera.do_POST(self)
+
+
+class FakeTesseraWindow(WindowLaneMixin, FakeTessera):
+    """The box's lane: window 4096."""
+
+
+class FakeTesseraRefusing(WindowLaneMixin, FakeTessera):
+    """Window 4096 on the card; every POST refused anyway."""
+
+    always_refuse = True
+
+
+class WindowCase(EnvCase):
+    handler = FakeTesseraWindow
+
+    def setUp(self):
+        super().setUp()
+        FakeTessera.bodies = []
+        FakeTessera.reasoning_only = False
+        FakeTessera.refuse_stream = False
+        WindowLaneMixin.posts = 0
+        WindowLaneMixin.last_refusal = None
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0),
+                                          self.handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever,
+                         daemon=True).start()
+        with open(os.path.join(self.tess_dir, "port"), "w") as fh:
+            fh.write(str(self.port))
+
+    def tearDown(self):
+        self.server.shutdown()
+        super().tearDown()
+
+    def set_settings(self, **kw):
+        with open(os.path.join(self.conv_dir, "ui-state.json"),
+                  "w") as fh:
+            json.dump(kw, fh)
+
+    def seed_history(self, exchanges, reply_chars):
+        lines = []
+        for i in range(exchanges):
+            lines.append(record("ask", {
+                "model": "fake-model-1",
+                "prompt": "earlier ask %d" % i,
+                "reply": "r" * reply_chars,
+                "surface": "conversation"}))
+        write_mem(self.tess_dir, lines)
+
+    def ask_records(self):
+        path = os.path.join(self.tess_dir, "mem.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path) as fh:
+            records = [json.loads(line) for line in fh
+                       if line.strip()]
+        return [r for r in records if r.get("kind") == "ask"]
+
+
+class TestWindowClamp(WindowCase):
+    """Fixture: the founder's configuration — max tokens
+    8192, history depth 8 — against the box's 4096 window.
+    The ask succeeds because the completion budget is
+    computed against what the prompt leaves: effective =
+    window - prompt estimate - margin, recorded in the
+    budget on meta / done / the ask record."""
+
+    def test_8192_setting_8_history_clamps_and_succeeds(self):
+        self.set_settings(maxTokens=8192, historyDepth=8)
+        self.seed_history(8, 400)
+        rc, events = self.run_main("tell me about the podcast")
+        self.assertEqual(rc, 0)
+        self.assertEqual(events[0]["event"], "meta")
+        budget = events[0]["budget"]
+        self.assertEqual(budget["setting"], 8192)
+        self.assertEqual(budget["capacity"], 4096)
+        self.assertGreater(budget["threadEstimate"], 0)
+        self.assertLess(budget["effective"], 8192)
+        body = FakeTessera.bodies[-1]
+        prompt_estimate = ask.estimate_prompt_tokens(
+            body["messages"])
+        self.assertEqual(budget["promptEstimate"], prompt_estimate)
+        self.assertEqual(budget["effective"],
+                         4096 - prompt_estimate
+                         - ask.WINDOW_MARGIN_TOKENS)
+        self.assertEqual(body["max_tokens"], budget["effective"])
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["budget"], budget)
+        asks = self.ask_records()
+        self.assertEqual(len(asks), 9)
+        self.assertEqual(asks[-1]["body"]["budget"], budget)
+
+
+class TestWindowRefusal(WindowCase):
+    """Fixture: history depth 8 over a thread of huge
+    replies — the re-sent thread alone overflows the 4096
+    window. The ask refuses BEFORE any send: zero POSTs
+    reach the lane, the reason carries the numbers and
+    names the thread's share, and no ask record is
+    written."""
+
+    def test_unfittable_ask_refuses_pre_send(self):
+        self.set_settings(maxTokens=8192, historyDepth=8)
+        self.seed_history(8, 20000)
+        rc, events = self.run_main("keep going")
+        self.assertEqual(rc, 0)
+        self.assertEqual([e["event"] for e in events],
+                         ["meta", "error"])
+        budget = events[-1]["budget"]
+        self.assertEqual(budget["capacity"], 4096)
+        self.assertGreater(budget["promptEstimate"], 4096)
+        self.assertGreater(budget["threadEstimate"], 0)
+        message = events[-1]["message"]
+        self.assertIn("4096-token window", message)
+        self.assertIn("the thread alone is ~%d of them"
+                      % budget["threadEstimate"], message)
+        self.assertIn("History depth", message)
+        self.assertEqual(WindowLaneMixin.posts, 0)
+        self.assertEqual(len(self.ask_records()), 8)
+
+
+class TestServerWordsSurface(WindowCase):
+    """Fixture: a lane that 400s despite the clamp. The
+    failure line carries the server's own sentence
+    verbatim — never the bare "HTTP Error 400: Bad
+    Request" the founder's box showed."""
+
+    handler = FakeTesseraRefusing
+
+    def test_400_body_text_in_failure_line_verbatim(self):
+        rc, events = self.run_main("anyone there")
+        self.assertEqual(rc, 0)
+        self.assertEqual(events[-1]["event"], "error")
+        message = events[-1]["message"]
+        self.assertIn("conversation-ask: ask failed", message)
+        self.assertIn("HTTP 400", message)
+        self.assertIn(WindowLaneMixin.last_refusal, message)
+        self.assertNotIn("Bad Request", message)
+
+
 class TestServerDown(EnvCase):
 
     def test_no_port_file_no_server(self):
@@ -518,7 +721,7 @@ class TestManifestDoors(unittest.TestCase):
     def test_version_kinds_and_entry_points(self):
         m = self.manifest()
         self.assertEqual(m["id"], "somacomarchy.conversation")
-        self.assertEqual(m["version"], "0.4.9")
+        self.assertEqual(m["version"], "0.4.10")
         self.assertEqual(m["kinds"], ["service", "bar-widget", "panel"])
         self.assertEqual(m["entryPoints"]["barWidget"], "BarWidget.qml")
         self.assertEqual(m["entryPoints"]["panel"], "Panel.qml")
@@ -868,6 +1071,383 @@ shutil.copyfile(os.environ["FAKE_PNG"], sys.argv[-1])
         self.assertIn('capturePath: pluginDir + "bin/conversation-capture"',
                       qml)
         self.assertIn("text-only and cannot see them", qml)
+
+
+class UsageConversation(FakeTessera):
+    """FakeTessera reporting OpenAI-shaped usage (prompt /
+    completion / total) on the streaming path — a usage chunk
+    ahead of [DONE], forma-chat's UsageTessera shape. With
+    `window` set, the model card also states max_model_len, so
+    the ask's budget gains a capacity and the projection can
+    carry window pressure."""
+
+    usage_payload = {"prompt_tokens": 700,
+                     "completion_tokens": 300,
+                     "total_tokens": 1000}
+    window = None
+
+    def do_GET(self):
+        if self.path == "/v1/models" and self.window:
+            self._send_json({"data": [{
+                "id": "fake-model-1",
+                "max_model_len": self.window}]})
+            return
+        FakeTessera.do_GET(self)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        FakeTessera.bodies.append(body)
+        if not body.get("stream"):
+            self._send_json({
+                "choices": [{"message": {"content": "ready"},
+                             "finish_reason": "stop"}],
+                "usage": dict(self.usage_payload)})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        chunk = {"choices": [{"delta": {"content": "ready"},
+                              "finish_reason": None}]}
+        self.wfile.write(("data: " + json.dumps(chunk)
+                          + "\n\n").encode("utf-8"))
+        usage_chunk = {"choices": [{"delta": {},
+                                    "finish_reason": "stop"}],
+                       "usage": dict(self.usage_payload)}
+        self.wfile.write(("data: " + json.dumps(usage_chunk)
+                          + "\n\n").encode("utf-8"))
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+class UsageWindowConversation(UsageConversation):
+    """UsageConversation whose model card states the window
+    (max_model_len 4096, the box's shape)."""
+
+    window = 4096
+
+
+# The fixture seam verbs: the decide stub routes an explicit
+# "draw:" address prefix to the (short-id) draw surface and
+# everything else to conversation, through the ask's own env
+# override seam; the context stub answers an empty assembly.
+# The fleet super-tree's real discovery cannot see a second
+# surface from this tree's layout, so the seam is stubbed —
+# stated here, the same discipline as the conformance suite's
+# fixture registrations.
+DECIDE_STUB = """#!/usr/bin/env python3
+import json
+import sys
+
+prompt = sys.argv[1] if len(sys.argv) > 1 else ""
+if prompt.startswith("draw:"):
+    print(json.dumps({"choice": "draw", "decider": "rule",
+                      "backend": "rule:explicit-address",
+                      "cached": False,
+                      "prompt": prompt[len("draw:"):].strip()}))
+else:
+    print(json.dumps({"choice": "conversation", "decider": "rule",
+                      "backend": "rule:explicit-address",
+                      "cached": False, "prompt": prompt}))
+"""
+
+CONTEXT_STUB = """#!/usr/bin/env python3
+import json
+
+print(json.dumps({"emissions": [], "history": [],
+                  "context": {"injected": False, "records": 0,
+                              "reason": "fixture context seam"}}))
+"""
+
+
+class InfomarchyCase(EnvCase):
+    """Base for the Infomarchy tie-in fixtures: the usage lane
+    on a port file, isolated XDG state/config homes (the
+    tracker-presence gate and the usage dir both resolve
+    there), and the fixture seam verbs above."""
+
+    handler = UsageConversation
+
+    def setUp(self):
+        super().setUp()
+        FakeTessera.bodies = []
+        FakeTessera.reasoning_only = False
+        FakeTessera.refuse_stream = False
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0),
+                                          self.handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever,
+                         daemon=True).start()
+        with open(os.path.join(self.tess_dir, "port"), "w") as fh:
+            fh.write(str(self.port))
+        root = self.tmp.name
+        self.xdg_state = os.path.join(root, "xdg-state")
+        self.xdg_config = os.path.join(root, "xdg-config")
+        stub_dir = os.path.join(root, "stubs")
+        os.makedirs(stub_dir)
+        decide = os.path.join(stub_dir, "decide-stub")
+        context = os.path.join(stub_dir, "context-stub")
+        for path, body in ((decide, DECIDE_STUB),
+                           (context, CONTEXT_STUB)):
+            with open(path, "w") as fh:
+                fh.write(body)
+            os.chmod(path, 0o755)
+        extra = {"XDG_STATE_HOME": self.xdg_state,
+                 "XDG_CONFIG_HOME": self.xdg_config,
+                 "CONVERSATION_DECIDE": decide,
+                 "CONVERSATION_CONTEXT": context}
+        self._xdg = mock.patch.dict(os.environ, extra)
+        self._xdg.start()
+
+    def tearDown(self):
+        self._xdg.stop()
+        self.server.shutdown()
+        super().tearDown()
+
+    def seat_tracker(self):
+        os.makedirs(os.path.join(
+            self.xdg_config, "omarchy", "plugins",
+            "nixfred.infomarchy"))
+
+    def usage_dir(self):
+        return os.path.join(self.xdg_state, "omarchy", "agents",
+                            "usage")
+
+    def usage_path(self, surface):
+        return os.path.join(
+            self.usage_dir(),
+            ask.infomarchy_usage_id(surface) + ".json")
+
+    def projection(self, surface):
+        with open(self.usage_path(surface)) as fh:
+            return json.load(fh)
+
+    def ask_records(self):
+        path = os.path.join(self.tess_dir, "mem.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path) as fh:
+            records = [json.loads(line) for line in fh
+                       if line.strip()]
+        return [r for r in records if r.get("kind") == "ask"]
+
+    def collector_snapshot(self):
+        """Run the REAL Infomarchy collector (the pin worktree)
+        against the fixture state and return its snapshot —
+        forma's invocation pattern. Skips, stated, when bun or
+        the collector is not on this machine."""
+        repo = None
+        for cand in (os.environ.get("INFOMARCHY_REPO"),
+                     os.path.expanduser(
+                         "~/workspace/harvest/infomarchy/"
+                         "pin-13cc1f9"),
+                     os.path.expanduser(
+                         "~/workspace/harvest/infomarchy/repo")):
+            if cand and os.path.isfile(
+                    os.path.join(cand, "collector.ts")):
+                repo = cand
+                break
+        bun = shutil.which("bun")
+        if not bun and os.path.isfile("/opt/hatch-image/bin/bun"):
+            bun = "/opt/hatch-image/bin/bun"
+        if not bun or not repo:
+            self.skipTest("the real Infomarchy collector is not "
+                          "on this machine (bun + repo required)")
+        home = os.path.join(self.tmp.name, "collector-home")
+        os.makedirs(home, exist_ok=True)
+        env = dict(os.environ)
+        env.update({
+            "HOME": home, "XDG_STATE_HOME": self.xdg_state,
+            "PATH": os.pathsep.join(
+                [os.path.dirname(bun), "/usr/bin", "/bin"]),
+            "INFOMARCHY_SKIP_GITHUB": "1",
+            "INFOMARCHY_SKIP_GIT_REFRESH": "1",
+            "INFOMARCHY_SKIP_EXTERNAL_IP": "1"})
+        out = subprocess.run(
+            [bun, "--preload",
+             os.path.join(repo, "tests", "collector-offline.ts"),
+             os.path.join(repo, "collector.ts"), "--id", "bg"],
+            capture_output=True, text=True, timeout=180, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        frames = [json.loads(line) for line in
+                  out.stdout.splitlines() if line.strip()]
+        return json.loads("".join(
+            f.get("data", "") for f in frames
+            if f.get("type") == "chunk"))
+
+
+class TestInfomarchyUsage(InfomarchyCase):
+    """The token tie-in (SOM-DOC-11071, phase 4): a completed
+    ask folds its lane usage into the projection Infomarchy's
+    collector reads — one file per surface under
+    <XDG_STATE_HOME>/omarchy/agents/usage/, normalizeUsage's
+    shape — behind the tracker's presence. Absent tracker: the
+    asks are unaffected and the skips are receipted."""
+
+    def test_surface_id_rule(self):
+        # A short, filename-safe surface rides whole.
+        self.assertEqual(ask.infomarchy_usage_id("draw"),
+                         "somacomarchy-conversation-draw")
+        # A longer one lands exactly on the collector's 32-char
+        # stem cap, in the stable hash form…
+        long_id = ask.infomarchy_usage_id("conversation")
+        self.assertEqual(len(long_id), 32)
+        self.assertTrue(long_id.startswith(
+            "somacomarchy-conversation-c-"))
+        self.assertLessEqual(
+            len(ask.infomarchy_usage_id("browser-host")), 32)
+        # …and never silently collides with a surface the
+        # collector's own truncation would merge it with.
+        self.assertNotEqual(long_id,
+                            ask.infomarchy_usage_id("converge-x"))
+
+    def test_two_surfaces_write_two_projections(self):
+        self.seat_tracker()
+        rc, events = self.run_main("first question")
+        self.assertEqual(events[-1]["event"], "done")
+        receipt_a = events[-1]["infomarchy"]
+        self.assertTrue(receipt_a["written"], receipt_a)
+        self.assertEqual(receipt_a["inputTokens"], 700)
+        self.assertEqual(receipt_a["outputTokens"], 300)
+        self.assertEqual(receipt_a["file"],
+                         self.usage_path("conversation"))
+        rc, events = self.run_main("draw: sketch the flange")
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["surface"], "draw")
+        receipt_b = events[-1]["infomarchy"]
+        self.assertTrue(receipt_b["written"], receipt_b)
+        self.assertEqual(receipt_b["file"], self.usage_path("draw"))
+
+        proj_a = self.projection("conversation")
+        self.assertEqual(proj_a["id"],
+                         ask.infomarchy_usage_id("conversation"))
+        self.assertEqual(proj_a["name"],
+                         "Conversation · conversation")
+        self.assertEqual(proj_a["todayPrompts"], 1)
+        self.assertEqual(proj_a["totalPrompts"], 1)
+        self.assertEqual(proj_a["todayTotalTokens"], 1000)
+        self.assertEqual(proj_a["todayTokensByModel"],
+                         {"fake-model-1": 1000})
+        self.assertEqual(proj_a["modelUsage"], {"fake-model-1": {
+            "inputTokens": 700, "outputTokens": 300,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0}})
+        today = time.strftime("%Y-%m-%d", time.localtime())
+        self.assertEqual(proj_a["recentDays"],
+                         [{"date": today, "messageCount": 1000}])
+        proj_b = self.projection("draw")
+        self.assertEqual(proj_b["id"],
+                         "somacomarchy-conversation-draw")
+        self.assertEqual(proj_b["name"], "Conversation · draw")
+        self.assertEqual(proj_b["totalPrompts"], 1)
+        self.assertEqual(proj_b["todayTotalTokens"], 1000)
+
+        # The ledgers are per surface: a second conversation
+        # ask moves only its own file.
+        rc, events = self.run_main("second question")
+        receipt_c = events[-1]["infomarchy"]
+        self.assertEqual(
+            self.projection("conversation")["totalPrompts"], 2)
+        self.assertEqual(
+            self.projection("conversation")["todayTotalTokens"],
+            2000)
+        self.assertEqual(self.projection("draw")["totalPrompts"], 1)
+        with open(os.path.join(self.conv_dir,
+                               "usage-ledger.json")) as fh:
+            ledger = json.load(fh)
+        self.assertEqual(sorted(ledger["surfaces"]),
+                         ["conversation", "draw"])
+        # The receipt rides the persisted ask record too.
+        self.assertEqual(
+            self.ask_records()[-1]["body"]["infomarchy"], receipt_c)
+
+    def test_absent_tracker_skips_and_receipts(self):
+        rc, events = self.run_main("first question")
+        self.assertEqual(rc, 0)
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["infomarchy"],
+                         {"written": False,
+                          "reason": "tracker absent"})
+        rc, events = self.run_main("draw: sketch the flange")
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["infomarchy"],
+                         {"written": False,
+                          "reason": "tracker absent"})
+        self.assertFalse(os.path.exists(self.usage_dir()))
+        records = self.ask_records()
+        self.assertEqual(len(records), 2)
+        for record in records:
+            self.assertEqual(record["body"]["infomarchy"],
+                             {"written": False,
+                              "reason": "tracker absent"})
+
+    def test_no_window_totals_only(self):
+        # The plain lane reports no capacity: the projection
+        # keeps the totals-only shape — no window meter, no
+        # pressure in the receipt or the status text.
+        self.seat_tracker()
+        rc, events = self.run_main("first question")
+        done = events[-1]
+        self.assertIsNone(done["budget"]["capacity"])
+        receipt = done["infomarchy"]
+        self.assertTrue(receipt["written"], receipt)
+        self.assertNotIn("pressure", receipt)
+        proj = self.projection("conversation")
+        self.assertEqual(proj["limits"], [])
+        self.assertEqual(
+            proj["usageStatusText"],
+            "local session totals from the Tessera lane; "
+            "not subscription limits")
+
+
+class TestInfomarchyCollector(InfomarchyCase):
+    """The real collector reads both surfaces' projections
+    back as desk rows, and the window pressure as mapped:
+    limits[0] is the WINDOW meter at promptEstimate/capacity,
+    and the row's usageStatusText is the projection's own."""
+
+    handler = UsageWindowConversation
+
+    def test_real_collector_reads_both_surfaces_and_pressure(self):
+        self.seat_tracker()
+        rc, events = self.run_main("first question")
+        done = events[-1]
+        self.assertEqual(done["event"], "done")
+        budget = done["budget"]
+        self.assertEqual(budget["capacity"], 4096)
+        pest = budget["promptEstimate"]
+        self.assertEqual(done["infomarchy"]["pressure"], {
+            "promptEstimate": pest, "capacity": 4096,
+            "effective": budget["effective"]})
+        rc, events = self.run_main("draw: sketch the flange")
+        self.assertEqual(events[-1]["event"], "done")
+
+        snapshot = self.collector_snapshot()
+        usage = snapshot["ai"]["usage"]
+        row_a = usage[ask.infomarchy_usage_id("conversation")]
+        self.assertEqual(row_a["name"],
+                         "Conversation · conversation")
+        self.assertTrue(row_a["hasTokenData"])
+        self.assertEqual(row_a["models"][0]["id"], "fake-model-1")
+        self.assertEqual(row_a["models"][0]["lifetimeTokens"], 1000)
+        self.assertEqual(row_a["models"][0]["todayTokens"], 1000)
+        row_b = usage[ask.infomarchy_usage_id("draw")]
+        self.assertEqual(row_b["name"], "Conversation · draw")
+        self.assertEqual(row_b["models"][0]["lifetimeTokens"], 1000)
+        self.assertEqual(row_b["models"][0]["todayTokens"], 1000)
+
+        self.assertEqual(len(row_a["limits"]), 1)
+        limit = row_a["limits"][0]
+        self.assertEqual(limit["label"], "WINDOW · fake-model-1")
+        self.assertAlmostEqual(limit["percent"], pest / 4096,
+                               places=3)
+        proj = self.projection("conversation")
+        self.assertEqual(proj["limits"], [{
+            "label": "WINDOW · fake-model-1",
+            "percent": round(pest / 4096, 4), "resetsAt": ""}])
+        self.assertEqual(row_a["usageStatusText"],
+                         proj["usageStatusText"])
+        self.assertIn("of 4,096 window", row_a["usageStatusText"])
 
 
 if __name__ == "__main__":

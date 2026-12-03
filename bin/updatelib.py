@@ -12,10 +12,15 @@ plugins dir when one is present and verifiably this plugin,
 else from the tree the verb runs from (on the box the two are
 the same directory). Upstream is graded from BYTES, not
 claims: the repo is cloned (or pulled) into this plugin's state
-dir and its manifest is read; the raw manifest fetch is the
-primary claim and is only believed when the clone's bytes agree
-with it — a disagreement is state `unknown` with both numbers
-named (C4). Versions compare as versions (numeric dotted
+dir and its manifest is read — the clone is the authoritative
+witness. The raw manifest fetch is advisory only: it can lag
+the repo (a CDN serving yesterday's manifest), so it never
+vetoes the grade; a disagreement between the fetch and the
+clone is noted in the output with both numbers named, and the
+grade follows the clone (C4; inverted 2026-12-02 on the device
+finding that a stale fetch over a fresh clone graded a real
+update `unknown` and greyed the panel's Update button).
+Versions compare as versions (numeric dotted
 compare); an installed build newer than the repo is `ahead` —
 a fact to state, never an update to offer, and the apply verb
 refuses to overwrite it. When the clone cannot be made and the
@@ -167,7 +172,9 @@ def classify(current, latest):
 # ---------------------------------------------------------------- sources
 
 def fetch_claim(url):
-    """The primary source: the repo's raw manifest, fetched.
+    """The advisory source: the repo's raw manifest, fetched.
+    It can lag the repo, so when the clone answers it never
+    grades — it is carried for the disagreement note.
     Returns (version, error) — exactly one of them is set."""
     try:
         req = urllib.request.Request(
@@ -247,6 +254,7 @@ def compute_check():
 
     state = "unknown"
     reason = None
+    note = None
     source = None
     graded = None
     checked = False
@@ -257,25 +265,28 @@ def compute_check():
         up_version = clone_version
         up_pin = clone_pin
         checked = True
+        # The clone is the authoritative witness; the fetch is
+        # advisory and never vetoes the grade. A disagreement
+        # is noted with both numbers named; the grade follows
+        # the clone. (Device finding, 2026-12-02: a stale
+        # fetch over a fresh clone graded a real update
+        # `unknown` and greyed the Update button.)
         if claim is not None and not versions_agree(claim,
                                                     clone_version):
-            # C4: state from bytes, not claims. The fetch and
-            # the repo disagree; neither grades the update.
-            state = "unknown"
+            note = ("the manifest fetch claims %s but the cloned "
+                    "repo's manifest reads %s — graded on the "
+                    "clone's bytes; the fetch is advisory"
+                    % (claim, clone_version))
+            source, graded = "clone", "primary"
+        elif claim is not None:
             source, graded = "manifest", "primary"
-            reason = ("the published manifest fetch claims %s but "
-                      "the repo's manifest reads %s — refusing to "
-                      "grade on a disagreement" % (claim, clone_version))
         else:
-            if claim is not None:
-                source, graded = "manifest", "primary"
-            else:
-                source, graded = "clone", "fallback"
-            state = classify(cur_version, clone_version)
-            if state == "unknown":
-                reason = ("versions could not be compared "
-                          "(installed %r, published %r)"
-                          % (cur_version, clone_version))
+            source, graded = "clone", "fallback"
+        state = classify(cur_version, clone_version)
+        if state == "unknown":
+            reason = ("versions could not be compared "
+                      "(installed %r, published %r)"
+                      % (cur_version, clone_version))
     elif claim is not None:
         # The clone could not be made, so the claim stands
         # unverified. The contract fallback: pins against the
@@ -335,7 +346,7 @@ def compute_check():
             "current": cur_version, "latest": up_version,
             "source": source, "checked": checked,
             "updateAvailable": state == "available",
-            "state": state, "reason": reason,
+            "state": state, "reason": reason, "note": note,
         },
         "components": [{
             "name": "plugin",
@@ -345,6 +356,7 @@ def compute_check():
             "checked": checked,
             "state": state,
             "reason": reason,
+            "note": note,
         }],
         "state": state,
         "checkedAt": datetime.datetime.now(

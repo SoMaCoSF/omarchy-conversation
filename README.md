@@ -9,7 +9,7 @@ omarchy plugin add https://github.com/SoMaCoSF/omarchy-conversation --enable
 ```
 
 - **Plugin:** `somacomarchy.conversation`
-- **Version:** 0.4.0
+- **Version:** 0.4.1
 - **Status:** built
 
 QML rendering is unverified until a device install; the panel logic is covered by the test suite in `tests/`, run green from this repo. The Tessera panel (somacomarchy.tessera) installs and runs the model; this panel is where you talk to it.

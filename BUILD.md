@@ -852,3 +852,60 @@ and the routed caption.
   derivation, reproducible from the registrations.
 - Local only: nothing pushed. The repo serves 0.3.0; this
   tree is 0.4.0 and grades `ahead` against it by design.
+
+## v0.4.1 — the update check inverted: the clone grades, the fetch advises
+
+Device finding (founder screenshot, 2026-12-02 ~22:53 PT),
+first seen on the preflight panel: the fleet's update check
+believed the raw-manifest fetch only when the state-dir clone
+agreed, and graded `unknown` on a disagreement. On the box
+the fetch lagged (a CDN serving the old manifest) while the
+freshly fetched clone read the true new version — so a real
+update graded `unknown` and the panel's Update button greyed
+out. The clone is the authoritative witness; the fetch is
+advisory. This build applies that inversion here, the same
+fix the preflight panel took as its v0.2.1:
+
+- `bin/updatelib.py` `compute_check`: when the clone answers,
+  the grade follows the clone's manifest. A fetch that
+  disagrees is carried in the output as a `note` naming both
+  numbers (plugin + component), never as a veto. When the
+  fetch agrees it stays the named primary source; when it is
+  absent the clone grades as the fallback; when both sources
+  fail the state is `unknown` with the reason, unchanged.
+  `ahead` remains a fact, never an offer.
+- `bin/conversation-update`: its fetch-step guard is a
+  different consistency check — the version about to be
+  installed must be the version the check graded — and it
+  stays; its wording now says what it means (the repo moving
+  between the check and the apply stops the apply).
+- Suite: the two tests that encoded the veto
+  (`test_claim_clone_mismatch_is_unknown`,
+  `test_apply_refuses_on_claim_disagreement`) are rewritten
+  to the new behavior, and the brief's fixture is added —
+  `test_stale_fetch_fresh_clone_is_available`: the fetch
+  still serving the installed version while the clone reads
+  the new one grades `available` with the disagreement
+  noted. 85/85 on final bytes.
+
+## Landing — v0.4.0 in its repo (2026-12-02)
+
+Pushed under the founder's standing push-by-default rule
+(2026-12-02 21:50 PT: new versions push; the box-side update
+is the founder's choice point) via the landing clone:
+SoMaCoSF/omarchy-conversation main @
+`7165b208c40731f3eda8cadc25d91555052e9abd`
+(git ls-remote == local HEAD). Before landing, the working
+tree was verified byte-identical to the frozen dist zip
+(27/27 files hash-identical, no tree file beyond the zip);
+suite 84/84 run from the tree, from the staged landed
+bytes, and again from a fresh clone of the pushed copy.
+One blemish, corrected in the same act: the staged suite
+run generated `__pycache__` artifacts that the landing
+commit (5145486) swept in; the cleanup commit (7165b20,
+the new head) dropped them — the same cleanup the v0.3.0
+landing performed. The repo README's first screen was
+rebuilt per the established construction (head block with
+Version: 0.4.0 + this tree's README intact below it).
+The fleet index (SoMaCoSF/somacomarchy-plugins) gained
+the 0.4.0 row in the same act.

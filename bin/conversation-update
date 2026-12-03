@@ -13,7 +13,8 @@ SOM-DOC-11027). Named steps:
   fetch     refresh the clone of this plugin's OWN repo in the
             state dir; verify the clone's manifest id is this
             plugin and its version is the version the check
-            graded (a disagreement stops the apply).
+            graded (the repo moving between the check and the
+            apply stops the apply, with the reason named).
   snapshot  copy the installed plugin to the state dir's
             backups/<timestamp>/ — NEVER inside
             ~/.config/omarchy/plugins, where a backup is a
@@ -149,8 +150,9 @@ def main(argv):
         if not lib.versions_agree(up, clone_manifest.get("version")):
             return fail("fetch",
                         "the check graded %s but the clone's "
-                        "manifest reads %s — refusing to install on "
-                        "a disagreement"
+                        "manifest now reads %s — the repo moved "
+                        "since the check; refusing to install a "
+                        "version other than the graded one"
                         % (up, clone_manifest.get("version")))
         to_version = clone_manifest.get("version")
 

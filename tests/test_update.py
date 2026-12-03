@@ -164,16 +164,38 @@ class TestUpdateCheckMatrix(UpdateCase):
         self.assertFalse(result["plugin"]["updateAvailable"])
         self.assertIsNone(result["components"][0]["reason"])
 
-    def test_claim_clone_mismatch_is_unknown(self):
+    def test_claim_clone_mismatch_grades_on_the_clone(self):
+        # The clone is the authoritative witness; the fetch is
+        # advisory and never vetoes the grade. The disagreement
+        # is noted with both numbers named.
         self.install_copy("0.2.0")
         self.set_remote("0.4.0")
         self.set_claim("9.9.9")  # the fetch claims what the repo denies
         result = self.check()
-        self.assertEqual(result["state"], "unknown")
-        reason = result["components"][0]["reason"]
-        self.assertIn("9.9.9", reason)
-        self.assertIn("0.4.0", reason)
-        self.assertFalse(result["plugin"]["updateAvailable"])
+        self.assertEqual(result["state"], "available")
+        self.assertTrue(result["plugin"]["updateAvailable"])
+        self.assertIsNone(result["components"][0]["reason"])
+        note = result["components"][0]["note"]
+        self.assertIn("9.9.9", note)
+        self.assertIn("0.4.0", note)
+        self.assertEqual(result["components"][0]["upstream"]["source"],
+                         "clone")
+
+    def test_stale_fetch_fresh_clone_is_available(self):
+        # The device finding (2026-12-02): the raw fetch lags
+        # (here: still serving the installed version, the CDN
+        # shape) while the freshly fetched clone reads the true
+        # new version. The grade follows the clone: available,
+        # with the disagreement noted — never unknown.
+        self.install_copy("0.2.0")
+        self.set_remote("0.4.0")
+        self.set_claim("0.2.0")  # the stale fetch
+        result = self.check()
+        self.assertEqual(result["state"], "available")
+        self.assertTrue(result["plugin"]["updateAvailable"])
+        note = result["components"][0]["note"]
+        self.assertIn("0.2.0", note)
+        self.assertIn("0.4.0", note)
 
     def test_offline_is_unknown_with_reason(self):
         self.install_copy("0.2.0")
@@ -284,17 +306,23 @@ class TestUpdateApply(UpdateCase):
         self.assertFalse(os.path.exists(
             os.path.join(self.state_dir, "backups")))
 
-    def test_apply_refuses_on_claim_disagreement(self):
+    def test_apply_proceeds_on_the_clone_despite_claim_disagreement(self):
+        # The fetch's disagreement no longer stops the apply:
+        # the check grades on the clone and the apply installs
+        # the clone's bytes.
         target = self.install_copy("0.2.0")
         self.set_remote("0.4.0")
         self.set_claim("9.9.9")
         out = self.run_verb("conversation-update")
+        self.assertEqual(out.returncode, 0, out.stderr)
         verdicts = self.verdict_lines(out)
         self.assertEqual(len(verdicts), 1)
-        self.assertTrue(verdicts[0].startswith(
-            "verdict: failed at step check:"))
+        self.assertEqual(
+            verdicts[0],
+            "verdict: updated plugin 0.2.0 -> 0.4.0 — restart "
+            "the shell to load it")
         with open(os.path.join(target, "manifest.json")) as fh:
-            self.assertEqual(json.load(fh)["version"], "0.2.0")
+            self.assertEqual(json.load(fh)["version"], "0.4.0")
 
 
 class TestStatusVerb(UpdateCase):

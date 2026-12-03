@@ -11,11 +11,12 @@ reason — never a crash, never a false verdict. The logic lives
 in bin/updatelib.py, shared with bin/conversation-update.
 
 One component: this plugin vs SoMaCoSF/omarchy-conversation.
-Upstream is graded from bytes: the raw manifest fetch is the
-primary claim, believed only when the cloned repo's manifest
-agrees with it (a disagreement is `unknown`, both numbers
-named). Versions compare as versions; a local build ahead of
-the published one is `ahead` — a fact, never an update offer.
+Upstream is graded from bytes: the cloned repo's manifest is
+the authoritative witness; the raw manifest fetch is advisory
+(it can lag the repo) — a disagreement is noted in the output
+with both numbers named, and the grade follows the clone.
+Versions compare as versions; a local build ahead of the
+published one is `ahead` — a fact, never an update offer.
 The result is also persisted to the state dir
 (update-check.json) for the State tab.
 
